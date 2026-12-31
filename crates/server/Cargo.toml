@@ -1,0 +1,45 @@
+[package]
+name = "cutline-server"
+version.workspace = true
+edition.workspace = true
+description = "REST API, storage, task queue and AI tools. Usable as a library (desktop app) or a program."
+
+[lib]
+name = "cutline_server"
+
+[[bin]]
+name = "cutline-server"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow.workspace = true
+argon2 = "0.5"
+axum = { version = "0.8", features = ["multipart", "ws", "macros"] }
+base64.workspace = true
+cutline-ai.workspace = true
+cutline-core.workspace = true
+cutline-media.workspace = true
+hex.workspace = true
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+mime_guess = "2"
+rand.workspace = true
+reqwest.workspace = true
+rust-embed = "8"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "json", "macros"] }
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "set-header", "compression-gzip"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["cookies", "multipart", "json"] }
+tokio-tungstenite = "0.29"
+futures-core = "0.3"

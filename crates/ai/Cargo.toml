@@ -1,0 +1,17 @@
+[package]
+name = "cutline-ai"
+version.workspace = true
+edition.workspace = true
+description = "Provider-neutral LLM client and agent loop. Knows nothing about video or storage."
+
+[dependencies]
+base64.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum = "0.8"

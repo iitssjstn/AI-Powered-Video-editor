@@ -1,0 +1,120 @@
+# Builds the installable program for Windows and Linux and tests the installed result.
+#
+# - Every change: the installers are attached to the run (Actions, this run, Artifacts).
+# - On main: they also replace the release "Nieuwste versie" on the Releases page.
+# - On a tag such as v1.2.0: they become a permanent release.
+name: Installers
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, system: windows, bundle: nsis }
+          # An older Ubuntu, so the program also runs on systems that are not brand new.
+          - { name: Linux, os: ubuntu-22.04, system: linux, bundle: deb }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Versienummer uit de tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node -e 'const fs=require("fs"),p="desktop/tauri.conf.json",c=JSON.parse(fs.readFileSync(p));c.version=process.argv[1];fs.writeFileSync(p,JSON.stringify(c,null,2))' "$version"
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: "frontend/package-lock.json\ndesktop/package-lock.json" }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: workers/analysis/requirements.txt }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Systeembibliotheken
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwebkit2gtk-4.1-dev librsvg2-dev libfontconfig1-dev libegl1 libgles2 xvfb
+      - name: Analyse-worker inpakken
+        run: |
+          pip install -r workers/analysis/requirements.txt pyinstaller
+          python workers/analysis/build.py desktop/bundle
+          desktop/bundle/worker/worker selftest
+      - name: FFmpeg ophalen
+        run: scripts/fetch-ffmpeg.sh ${{ matrix.system }}
+      - name: Tests met de meegeleverde FFmpeg
+        run: |
+          export PATH="$PWD/desktop/bundle/ffmpeg:$PATH"
+          ffmpeg -version | head -1
+          cargo test -p cutline-media -p cutline-server
+      - name: Interface bouwen
+        run: npm ci && npm run build
+        working-directory: frontend
+      - name: Installer bouwen
+        run: npm ci && npx tauri build --bundles ${{ matrix.bundle }}
+        working-directory: desktop
+      - name: Installeren en controleren (Windows)
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Cutline\cutline.exe"
+          $p = Start-Process $exe -ArgumentList '--check', "$PWD\check.txt" -Wait -PassThru
+          Get-Content check.txt
+          exit $p.ExitCode
+      - name: Installeren en controleren (Linux)
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get install -y -q ./target/release/bundle/deb/*.deb
+          code=0; xvfb-run -a cutline --check check.txt || code=$?
+          cat check.txt; exit $code
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Cutline-${{ matrix.name }}
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Op de downloadpagina zetten
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { path: files, merge-multiple: true }
+      - run: |
+          mapfile -t files < <(find files -type f)
+          note="Windows: download het bestand dat eindigt op \`-setup.exe\` en open het. Ubuntu, Debian of Mint: download het \`.deb\`-bestand en open het."
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "Cutline ${GITHUB_REF_NAME#v}" --notes "$note"
+          else
+            gh release delete nieuwste --yes --cleanup-tag || true
+            gh release create nieuwste "${files[@]}" --target "$GITHUB_SHA" --prerelease --title "Nieuwste versie" --notes "$note"
+          fi
