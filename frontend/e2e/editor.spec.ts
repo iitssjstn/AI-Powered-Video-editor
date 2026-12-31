@@ -245,6 +245,12 @@ test("what someone changes becomes a rule they can see and change", async ({ pag
   await expect(rules.filter({ hasText: "Niet inzoomen op clips." })).toHaveCount(1);
   const video = page.getByTestId("style-video");
   await expect(video).toContainText(/Vakantie.*\d\d%/);
+  // The corrected video itself is kept too, to train a model of the user's own.
+  const examples = page.getByTestId("style-examples");
+  await expect(examples).toContainText("1 montage bewaard");
+  const saved = page.waitForEvent("download");
+  await examples.getByText("Opslaan als bestand").click();
+  expect((await saved).suggestedFilename()).toBe("cutline-lesmateriaal.json");
   await video.click();
   await expect(video.getByText("Zoom weggehaald bij 2 van de 2 clips")).toBeVisible();
   await page.getByTitle("Sluiten", { exact: true }).click();

@@ -1,12 +1,14 @@
 //! The user's own style: habits learned from what they change, and wishes in their own words.
 //! Everything stays in the local database; only the rules themselves go along to the AI.
 
-use crate::api::{Api, Empty, Scope};
+use crate::api::{Api, Binary, Empty, Scope};
 use crate::auth::Auth;
 use crate::error::{bad, conflict, missing, Result};
 use crate::tasks::{self, Kind, Status};
 use crate::{media, new_id, now, projects, settings, App};
 use axum::extract::{Path, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Json;
 use cutline_core::taste::{self, By, Number, Part, Past, Proof, Shape, Signal, Step, Taste, Video};
@@ -124,9 +126,17 @@ pub struct Learned {
     pub changes: Vec<String>,
 }
 
+/// Corrected videos that are kept to train a model with.
+#[derive(Debug, Serialize, JsonSchema, sqlx::FromRow)]
+pub struct Examples {
+    pub count: i64,
+    pub bytes: i64,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Overview {
     pub learning: bool,
+    pub examples: Examples,
     /// Rules the AI and the tools follow, unless they are switched off.
     pub rules: Vec<Rule>,
     /// Seen once. Becomes a rule when it happens again, or when the user confirms it.
@@ -240,7 +250,14 @@ async fn overview(app: &App, user: &str) -> Result<Overview> {
         reasons: l.data.0.reasons,
         changes: l.data.0.changes,
     };
+    let examples = sqlx::query_as(
+        "SELECT count(*) AS count, coalesce(sum(length(data)), 0) AS bytes FROM style_examples WHERE user_id = ?",
+    )
+    .bind(user)
+    .fetch_one(&app.db)
+    .await?;
     Ok(Overview {
+        examples,
         learning: settings::load(app, user).await?.learning,
         rules,
         noticed,
@@ -561,14 +578,64 @@ async fn save_lesson(app: &App, user: &str, project: &str, id: &str, d: &Data) -
     Ok(())
 }
 
+/// Keeps the video as the AI made it and as the user left it, with all that is known about the
+/// recordings. The recordings themselves are not copied.
+async fn keep(app: &App, user: &str, project: &str, id: &str, e: &Episode, revision: i64) -> Result<()> {
+    let kept: Option<i64> = sqlx::query_scalar("SELECT revision FROM style_examples WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?;
+    // Up to the first moment someone else had a say in it.
+    let Some(made) = e.edits.iter().take_while(|e| e.by == By::Ai).last() else { return Ok(()) };
+    if kept == Some(revision) {
+        return Ok(());
+    }
+    let (end, _) = projects::revision(app, project, revision).await?;
+    let (was, is) = (made.after.media_ids(), end.media_ids());
+    if is.is_empty() {
+        return Ok(());
+    }
+    let mut recordings = vec![];
+    for m in media::of_project(app, project)
+        .await?
+        .iter()
+        .filter(|m| was.contains(&m.uuid()) || is.contains(&m.uuid()))
+    {
+        recordings.push(json!({
+            "id": m.id,
+            "info": m.probe.info,
+            "words": media::words(app, &m.id).await?,
+            "audio": media::analysis::<Value>(app, &m.id, "audio").await?,
+            "visual": media::analysis::<Value>(app, &m.id, "visual").await?,
+        }));
+    }
+    let data = json!({"made": *made.after, "final": end, "recordings": recordings});
+    sqlx::query(
+        "INSERT INTO style_examples (id, user_id, revision, data, created_at) VALUES (?,?,?,?,?)
+         ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, data = excluded.data",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(revision)
+    .bind(Db(data))
+    .bind(now())
+    .execute(&app.db)
+    .await?;
+    Ok(())
+}
+
 /// Learns from a version the user is happy with, because it is exported or approved. `until` is
 /// when that version was chosen. Nothing happens when there is no automatic work in the project.
 pub async fn learn(app: &App, user: &str, project: &str, revision: i64, until: i64) -> Result<()> {
-    if !settings::load(app, user).await?.learning {
+    let prefs = settings::load(app, user).await?;
+    if !prefs.learning {
         return Ok(());
     }
     let Some(e) = episode(app, project, until).await? else { return Ok(()) };
     let id = format!("{project}:{}", e.start);
+    if prefs.examples {
+        keep(app, user, project, &id, &e, revision).await?;
+    }
     let old = lesson(app, &id).await?.unwrap_or_default();
     if old.kept.is_some() && old.revision == revision {
         return Ok(());
@@ -805,12 +872,41 @@ async fn forget(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
 }
 
 async fn forget_all(State(app): State<App>, a: Auth) -> Result<Json<Overview>> {
-    for table in ["style_lessons", "style_rules"] {
+    for table in ["style_lessons", "style_rules", "style_examples"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE user_id = ?"))
             .bind(&a.user_id)
             .execute(&app.db)
             .await?;
     }
+    Ok(Json(overview(&app, &a.user_id).await?))
+}
+
+/// All examples in one file, oldest first, with the user's rating when there is one.
+async fn download_examples(State(app): State<App>, a: Auth) -> Result<Response> {
+    let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT e.data, e.created_at, l.data FROM style_examples e LEFT JOIN style_lessons l ON l.id = e.id
+         WHERE e.user_id = ? ORDER BY e.created_at, e.rowid",
+    )
+    .bind(&a.user_id)
+    .fetch_all(&app.db)
+    .await?;
+    let mut body = String::from("{\"format\":1,\"examples\":[");
+    for (i, (data, at, lesson)) in rows.iter().enumerate() {
+        let lesson: Data = lesson.as_deref().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default();
+        let about = json!({"at": at, "kept": lesson.kept, "good": lesson.good, "reasons": lesson.reasons});
+        let comma = if i > 0 { "," } else { "" };
+        body += &format!("{comma}\n{{\"about\":{about},\"video\":{data}}}");
+    }
+    body += "\n]}\n";
+    let headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"cutline-lesmateriaal.json\""),
+    ];
+    Ok((headers, body).into_response())
+}
+
+async fn forget_examples(State(app): State<App>, a: Auth) -> Result<Json<Overview>> {
+    sqlx::query("DELETE FROM style_examples WHERE user_id = ?").bind(&a.user_id).execute(&app.db).await?;
     Ok(Json(overview(&app, &a.user_id).await?))
 }
 
@@ -845,6 +941,24 @@ pub fn routes(api: Api) -> Api {
             "Regel vergeten",
             &[],
             delete(forget),
+        )
+        .add::<Empty, Binary>(
+            "get",
+            "/style/examples",
+            Read,
+            t,
+            "Bewaarde montages downloaden, om een eigen model mee te trainen",
+            &[],
+            get(download_examples),
+        )
+        .add::<Empty, Overview>(
+            "delete",
+            "/style/examples",
+            Write,
+            t,
+            "Bewaarde montages wissen",
+            &[],
+            delete(forget_examples),
         )
         .add::<Rating, Overview>(
             "post",

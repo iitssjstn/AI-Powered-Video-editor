@@ -189,6 +189,8 @@ impl Server {
         let p = self.get(&format!("/projects/{project}")).await;
         let t = self.ok("POST", &format!("/projects/{project}/render"), json!({})).await;
         self.call("POST", &format!("/tasks/{}/cancel", t["id"].as_str().unwrap()), json!({})).await;
+        // Stopping takes a moment, and until then the project is in use.
+        self.wait(&t).await;
         for _ in 0..200 {
             let style = self.get("/style").await;
             let done = style["videos"]
@@ -508,6 +510,68 @@ async fn one_correction_is_noticed_and_two_make_a_rule() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     let style = s.get("/style").await;
     assert_eq!((&style["learning"], style["videos"].as_array().unwrap().len()), (&json!(false), 1));
+}
+
+#[tokio::test]
+async fn corrected_videos_are_kept_as_examples() {
+    let s = Server::new("examples").await;
+    let media = s.media().await;
+    let edit =
+        json!({"segments": [{"media_id": media, "start": 0.0, "end": length()}], "remove_silences": true});
+    let (url, _) = model(vec![("edit_video", edit)]).await;
+    s.use_model(&url).await;
+    let correct = |name: &'static str| {
+        let (s, media) = (&s, &media);
+        async move {
+            let p = s.project(name, media).await;
+            let t = s.assign(&p, "Maak een video").await;
+            let made = s.clips(&p, "video").await;
+            s.edit(&p, vec![json!({"type": "remove_clips", "clip_ids": [made[2]["id"]], "ripple": true})])
+                .await;
+            (p, made, t["id"].as_str().unwrap().to_string())
+        }
+    };
+    let (p, made, task) = correct("Een").await;
+    assert_eq!(s.get("/style").await["examples"]["count"], 0, "not before the user is done");
+    s.export(&p).await;
+    let style = s.export(&p).await;
+    assert_eq!(style["examples"]["count"], 1, "the same version again is the same example");
+    assert!(style["examples"]["bytes"].as_i64().unwrap() > 1000);
+    s.ok("POST", &format!("/tasks/{task}/rating"), json!({"good": true})).await;
+
+    // It stays when the project and the recording are gone.
+    s.ok("DELETE", &format!("/projects/{p}"), Value::Null).await;
+    s.ok("DELETE", &format!("/media/{media}"), Value::Null).await;
+    let file = s.get("/style/examples").await;
+    let one = &file["examples"][0];
+    let clips = |v: &str| one["video"][v]["tracks"][0]["clips"].as_array().unwrap().clone();
+    assert_eq!((clips("made").len(), clips("final").len()), (made.len(), made.len() - 1));
+    assert!(!clips("final").iter().any(|c| c["id"] == made[2]["id"]));
+    let recording = &one["video"]["recordings"][0];
+    assert_eq!(recording["id"], json!(media));
+    assert_eq!(recording["words"].as_array().unwrap().len(), sentences().len() * 5);
+    assert!(!recording["audio"]["loudness"].as_array().unwrap().is_empty());
+    assert_eq!(one["about"]["good"], true);
+    assert!(one["about"]["kept"].as_f64().unwrap() < 1.0);
+
+    // The user can throw them away, and switch it off without losing the rules.
+    let style = s.ok("DELETE", "/style/examples", Value::Null).await;
+    assert_eq!((&style["examples"]["count"], style["videos"].as_array().unwrap().len()), (&json!(0), 1));
+    let mut settings = s.get("/settings").await;
+    assert_eq!(settings["examples"], true);
+    settings["examples"] = json!(false);
+    s.ok("PUT", "/settings", settings).await;
+    let media = s.media().await;
+    let p = s.project("Twee", &media).await;
+    let (url, _) = model(vec![(
+        "edit_video",
+        json!({"segments": [{"media_id": media, "start": 0.0, "end": length()}], "remove_silences": true}),
+    )])
+    .await;
+    s.use_model(&url).await;
+    s.assign(&p, "Maak een video").await;
+    let style = s.export(&p).await;
+    assert_eq!((&style["examples"]["count"], style["videos"].as_array().unwrap().len()), (&json!(0), 2));
 }
 
 #[tokio::test]
