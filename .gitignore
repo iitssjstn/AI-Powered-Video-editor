@@ -1,0 +1,10 @@
+/target
+node_modules
+dist
+/data
+.env
+*.pyc
+__pycache__
+.venv
+test-results
+playwright-report

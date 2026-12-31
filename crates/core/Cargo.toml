@@ -1,0 +1,12 @@
+[package]
+name = "cutline-core"
+version.workspace = true
+edition.workspace = true
+description = "Timeline model, validated editing commands and frame evaluation. Pure logic, no I/O."
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

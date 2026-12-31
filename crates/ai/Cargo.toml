@@ -1,0 +1,4 @@
+[package]
+name = "cutline-ai"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,170 @@
+//! Mapping source analysis onto the timeline, caption grouping and SRT/VTT.
+
+use crate::{command::Cue, command::TimeRange, eval::track_audible, model::*};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptionOptions {
+    pub max_chars: usize,
+    pub max_seconds: f64,
+    /// A pause longer than this starts a new cue.
+    pub max_gap: f64,
+}
+
+impl Default for CaptionOptions {
+    fn default() -> Self {
+        Self { max_chars: 42, max_seconds: 4.0, max_gap: 0.6 }
+    }
+}
+
+/// Clips that are heard: media with sound on an audible track.
+pub fn audible_clips<'a>(tl: &'a Timeline, media: &'a Catalog) -> impl Iterator<Item = &'a Clip> {
+    tl.clips()
+        .filter(move |(t, c)| {
+            track_audible(tl, t)
+                && !c.audio.muted
+                && c.media_id().and_then(|m| media.get(&m)).is_some_and(|m| m.has_audio)
+        })
+        .map(|(_, c)| c)
+}
+
+/// Parts of a source range that are visible/audible in `clip`, in timeline seconds.
+pub fn source_to_timeline(clip: &Clip, start: f64, end: f64) -> Option<TimeRange> {
+    let (a, b) = clip.source_range()?;
+    let (s, e) = (start.max(a), end.min(b));
+    (e > s).then(|| TimeRange {
+        start: clip.start + (s - a) / clip.speed(),
+        end: clip.start + (e - a) / clip.speed(),
+    })
+}
+
+/// Build caption cues from source transcripts, following the edit.
+pub fn captions_from_transcripts(
+    tl: &Timeline,
+    media: &Catalog,
+    transcripts: &HashMap<Uuid, Vec<Word>>,
+    opts: &CaptionOptions,
+) -> Vec<Cue> {
+    let mut words: Vec<Word> = vec![];
+    for clip in audible_clips(tl, media) {
+        let Some(list) = clip.media_id().and_then(|m| transcripts.get(&m)) else { continue };
+        let (a, b) = clip.source_range().unwrap_or_default();
+        for w in list {
+            // A word belongs to the clip that contains its middle, so cuts never duplicate it.
+            let mid = (w.start + w.end) / 2.0;
+            if mid < a || mid >= b {
+                continue;
+            }
+            if let Some(r) = source_to_timeline(clip, w.start, w.end) {
+                words.push(Word { text: w.text.trim().into(), start: r.start, end: r.end });
+            }
+        }
+    }
+    words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    group_words(&words, opts)
+}
+
+pub fn group_words(words: &[Word], opts: &CaptionOptions) -> Vec<Cue> {
+    let mut cues: Vec<Cue> = vec![];
+    let mut current: Vec<Word> = vec![];
+    let flush = |current: &mut Vec<Word>, cues: &mut Vec<Cue>| {
+        if let (Some(first), Some(last)) = (current.first(), current.last()) {
+            let start = first.start;
+            let end = last.end.max(start + 0.2);
+            cues.push(Cue {
+                start,
+                end,
+                text: current.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                words: current
+                    .iter()
+                    .map(|w| Word { text: w.text.clone(), start: w.start - start, end: w.end - start })
+                    .collect(),
+            });
+            current.clear();
+        }
+    };
+    for w in words.iter().filter(|w| !w.text.is_empty()) {
+        if let (Some(first), Some(last)) = (current.first(), current.last()) {
+            let chars: usize = current.iter().map(|x| x.text.chars().count() + 1).sum();
+            let sentence_end = last.text.ends_with(['.', '?', '!']);
+            if chars + w.text.chars().count() > opts.max_chars
+                || w.end - first.start > opts.max_seconds
+                || w.start - last.end > opts.max_gap
+                || sentence_end
+            {
+                flush(&mut current, &mut cues);
+            }
+        }
+        current.push(w.clone());
+    }
+    flush(&mut current, &mut cues);
+    // Hold each cue until the next one when the gap is short, so captions do not flicker.
+    for i in 0..cues.len() {
+        let next = cues.get(i + 1).map_or(f64::MAX, |c| c.start);
+        let c = &mut cues[i];
+        c.end = if next - c.end < 0.3 { next } else { c.end + 0.15 };
+        c.end = c.end.min(next).max(c.start + 0.05);
+    }
+    cues
+}
+
+/// Cues on visible subtitle tracks.
+pub fn timeline_cues(tl: &Timeline) -> Vec<Cue> {
+    let mut cues: Vec<Cue> = tl
+        .clips()
+        .filter(|(t, _)| t.kind == TrackKind::Subtitle && !t.hidden)
+        .filter_map(|(_, c)| match &c.content {
+            Content::Text { text, .. } => {
+                Some(Cue { start: c.start, end: c.end(), text: text.clone(), words: vec![] })
+            }
+            _ => None,
+        })
+        .collect();
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    cues
+}
+
+fn stamp(t: f64, sep: char) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}{sep}{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+pub fn to_srt(cues: &[Cue]) -> String {
+    cues.iter()
+        .enumerate()
+        .map(|(i, c)| {
+            format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.text.trim())
+        })
+        .collect()
+}
+
+pub fn to_vtt(cues: &[Cue]) -> String {
+    let body: String = cues
+        .iter()
+        .map(|c| format!("{} --> {}\n{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), c.text.trim()))
+        .collect();
+    format!("WEBVTT\n\n{body}")
+}
+
+/// Parses SRT or WebVTT.
+pub fn parse_subtitles(input: &str) -> Vec<Cue> {
+    fn time(s: &str) -> Option<f64> {
+        let s = s.split_whitespace().next()?.replace(',', ".");
+        s.split(':').try_fold(0.0, |acc, p| p.parse::<f64>().ok().map(|v| acc * 60.0 + v))
+    }
+    let input = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    input
+        .split("\n\n")
+        .filter_map(|block| {
+            let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
+            let (a, b) = lines.next()?.split_once("-->")?;
+            let (start, end) = (time(a)?, time(b)?);
+            let text = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+            (end > start && !text.is_empty()).then(|| Cue { start, end, text, words: vec![] })
+        })
+        .collect()
+}
