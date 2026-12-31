@@ -105,10 +105,12 @@ fn check(app: &AppHandle, report: &Path) -> anyhow::Result<bool> {
     let (used, data) = (format!("{} {:?}", cfg.ffmpeg.display(), cfg.worker), cfg.data.clone());
     let (caps, worker) = tauri::async_runtime::block_on(async {
         let r = start(cfg, None).await?;
-        anyhow::Ok((r.app.caps().await, cutline_server::worker::status(&r.app).await))
+        let caps = r.app.caps().await;
+        let worker = cutline_server::worker::run(&r.app, &["selftest".into()], &Default::default());
+        anyhow::Ok((caps, worker))
     })?;
     let encoders: Vec<&str> = caps.encoders.iter().filter(|e| e.available).map(|e| e.name.as_str()).collect();
-    let ok = encoders.contains(&"libx264") && worker.transcribe && worker.detect && worker.diarize;
+    let ok = encoders.contains(&"libx264") && worker.is_ok();
     std::fs::write(
         report,
         format!("ok: {ok}\nused: {used}\n{}\nencoders: {encoders:?}\n{worker:?}\n", caps.ffmpeg_version),

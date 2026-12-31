@@ -2,12 +2,15 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+# Set to keep downloaded models between runs.
+MODELS = os.environ.get("CUTLINE_TEST_MODELS")
 WORKER = Path(__file__).with_name("cutline_worker.py")
 LINES = [
     ("slt", "Hello and welcome to this new video about video editing. Today I will show you how it works."),
@@ -35,10 +38,11 @@ class Worker(unittest.TestCase):
 
     def run_worker(self, *args):
         out = self.dir / "out.json"
-        worker(*args, "--output", out, "--models", self.dir / "models")
+        worker(*args, "--output", out, "--models", MODELS or self.dir / "models")
         return json.loads(out.read_text())
 
-    def test_speakers_are_told_apart(self):
+    def talk(self):
+        """Two voices taking turns; returns the file and when each one speaks."""
         words, parts, at = [], [], 0.0
         for i, (voice, text) in enumerate(LINES):
             part = self.dir / f"{i}.wav"
@@ -49,9 +53,24 @@ class Worker(unittest.TestCase):
             parts.append(f"file '{part.as_posix()}'")
             at += length
         (self.dir / "list.txt").write_text("\n".join(parts))
-        (self.dir / "words.json").write_text(json.dumps(words))
         ffmpeg("-f", "concat", "-safe", "0", "-i", self.dir / "list.txt", self.dir / "talk.wav")
-        result = self.run_worker("diarize", "--input", self.dir / "talk.wav", "--words", self.dir / "words.json")
+        return self.dir / "talk.wav", words
+
+    def test_speech_becomes_words_with_times(self):
+        sound, turns = self.talk()
+        result = self.run_worker("transcribe", "--input", sound, "--model", "tiny")
+        self.assertEqual(result["language"], "en")
+        said = [w["text"].lower().strip(".,?!") for w in result["words"]]
+        for word in ("welcome", "video", "conversation", "films", "camera"):
+            self.assertIn(word, said)
+        camera = result["words"][said.index("camera")]
+        self.assertGreater(camera["start"], turns[3]["start"])
+        self.assertLess(camera["end"], turns[3]["end"])
+
+    def test_speakers_are_told_apart(self):
+        sound, words = self.talk()
+        (self.dir / "words.json").write_text(json.dumps(words))
+        result = self.run_worker("diarize", "--input", sound, "--words", self.dir / "words.json")
         self.assertEqual([t["speaker"] for t in result["turns"]], [0, 1, 0, 1])
 
     def test_faces_and_objects_are_found(self):

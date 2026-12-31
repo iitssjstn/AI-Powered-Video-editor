@@ -442,6 +442,9 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
                     transcribe_remote(h, m, &e, &language).await?
                 }
                 None => {
+                    if !worker::has_whisper(app, &prefs.whisper_model) {
+                        h.message(format!("Spraakmodel “{}” downloaden (eenmalig)", prefs.whisper_model));
+                    }
                     let args = [
                         "transcribe",
                         "--input",
@@ -776,6 +779,11 @@ pub async fn processed_for(app: &App, project: &str, t: &Timeline) -> Result<aud
     Ok(out)
 }
 
+/// Frees the disk space of an export, finished or not.
+pub fn remove_files(app: &App, id: &str) {
+    std::fs::remove_dir_all(render_dir(app, id)).ok();
+}
+
 fn render_dir(app: &App, id: &str) -> PathBuf {
     app.cfg.dir("renders").join(id)
 }
@@ -868,6 +876,16 @@ async fn cancel(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
     }
     Ok(Json(load(&app, &a.user_id, &id).await?))
 }
+async fn remove(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result<Json<Value>> {
+    let t = load(&app, &a.user_id, &id).await?;
+    if matches!(t.status, Status::Queued | Status::Running) {
+        return Err(conflict("stop deze taak eerst"));
+    }
+    sqlx::query("DELETE FROM tasks WHERE id = ?").bind(&id).execute(&app.db).await?;
+    remove_files(&app, &id);
+    app.emit(&a.user_id, "task.removed", json!({"id": id}));
+    Ok(Json(json!({})))
+}
 async fn resume(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result<Json<Task>> {
     let t = load(&app, &a.user_id, &id).await?;
     if !matches!(t.status, Status::Cancelled | Status::Failed) || matches!(t.kind, Kind::Ai | Kind::Tool) {
@@ -920,6 +938,15 @@ pub fn routes(api: Api) -> Api {
     )
     .add::<Empty, Vec<Task>>("get", "/tasks", Read, t, "Taken tonen", &["project_id", "status"], get(list))
     .add::<Empty, Task>("get", "/tasks/{id}", Read, t, "Status en resultaat", &[], get(one))
+    .add::<Empty, Empty>(
+        "delete",
+        "/tasks/{id}",
+        Write,
+        t,
+        "Taak verwijderen, met het geëxporteerde bestand",
+        &[],
+        axum::routing::delete(remove),
+    )
     .add::<Empty, Task>("post", "/tasks/{id}/cancel", Write, t, "Annuleren", &[], post(cancel))
     .add::<Empty, Task>(
         "post",

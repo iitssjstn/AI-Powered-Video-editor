@@ -30,6 +30,15 @@ pub async fn status(app: &App) -> Status {
     .unwrap_or_default()
 }
 
+/// Whether this Whisper model has been downloaded before.
+pub fn has_whisper(app: &App, model: &str) -> bool {
+    let name = format!("faster-whisper-{model}");
+    std::fs::read_dir(app.cfg.dir("models").join("whisper")).is_ok_and(|d| {
+        d.flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(&name) && e.path().join("snapshots").is_dir())
+    })
+}
+
 /// Runs one worker command and returns its JSON result. Blocking.
 pub fn run(app: &App, args: &[String], ctl: &Ctl) -> Result<Value> {
     let Some((program, base)) = app.cfg.worker.split_first() else {

@@ -153,6 +153,9 @@ function onEvent(e: { type: string; data: any }) {
       });
       if (e.data.kind === "import" && e.data.status === "failed") void refreshMedia();
       break;
+    case "task.removed":
+      set((s) => ({ tasks: s.tasks.filter((t) => t.id !== e.data.id) }));
+      break;
     case "media.updated":
       void refreshMedia();
       break;

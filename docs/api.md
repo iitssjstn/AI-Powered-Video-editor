@@ -62,7 +62,7 @@ Zonder taalmodel kan het ook: voer losse tools uit met `POST /projects/{id}/tool
 
 ## Voortgang
 
-- **WebSocket** `/api/v1/events`: berichten `task.updated`, `project.updated`, `media.updated` en `ai.message`.
+- **WebSocket** `/api/v1/events`: berichten `task.updated`, `task.removed`, `project.updated`, `media.updated` en `ai.message`.
 - **Webhooks**: `task.completed`, `task.failed`, `task.cancelled` en `task.waiting_approval`. Controleer de afzender met `X-Cutline-Signature`: `sha256=` gevolgd door de HMAC-SHA256 van `<X-Cutline-Timestamp>.<body>` met het geheim van de webhook. Mislukte leveringen worden zes keer geprobeerd.
 
 ## Versies

@@ -366,6 +366,11 @@ async fn whole_edit_through_the_public_api() {
     assert!((probe.info.duration - length).abs() < 0.1);
     assert_eq!((probe.info.width, probe.info.height), (640, 360));
 
+    let kept = x.running.app.cfg.dir("renders").join(task["id"].as_str().unwrap());
+    assert!(kept.exists());
+    x.ok("DELETE", &format!("/tasks/{}", task["id"].as_str().unwrap()), Value::Null).await;
+    assert!(!kept.exists(), "deleting an export frees its disk space");
+
     let r = x.http.get(format!("{}/media/{media}/files/original", x.base)).send().await.unwrap();
     assert_eq!(r.bytes().await.unwrap(), original, "the source is untouched");
     let r = x

@@ -335,7 +335,15 @@ async fn remove(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
     if active > 0 {
         return Err(conflict("stop eerst de lopende taken van dit project"));
     }
-    sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&app.db).await?;
+    let exports: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE project_id = ? AND kind = 'render'")
+            .bind(&id)
+            .fetch_all(&app.db)
+            .await?;
+    sqlx::query("DELETE FROM projects WHERE id = ?").bind(&id).execute(&app.db).await?;
+    for t in exports {
+        crate::tasks::remove_files(&app, &t);
+    }
     Ok(Json(json!({})))
 }
 async fn duplicate(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result<Json<Project>> {

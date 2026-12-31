@@ -1,6 +1,6 @@
-import { Download, RotateCw, Square } from "lucide-react";
+import { Download, RotateCw, Square, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { post } from "../lib/api";
+import { del, post } from "../lib/api";
 import { bytes, clock, when } from "../lib/format";
 import { attempt, toast, useStore } from "../store";
 import { Dialog } from "./Dialog";
@@ -181,6 +181,11 @@ export function ExportDialog() {
               {["cancelled", "failed"].includes(t.status) && (
                 <button className="btn" onClick={() => void attempt(() => post(`/tasks/${t.id}/resume`))}>
                   <RotateCw size={14} /> Hervatten
+                </button>
+              )}
+              {!["queued", "running"].includes(t.status) && (
+                <button className="tool" title="Export verwijderen" onClick={() => void attempt(() => del(`/tasks/${t.id}`))}>
+                  <Trash2 size={15} />
                 </button>
               )}
             </li>

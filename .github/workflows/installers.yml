@@ -22,6 +22,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +57,7 @@ jobs:
         run: |
           pip install -r workers/analysis/requirements.txt pyinstaller
           python workers/analysis/build.py desktop/bundle
-          desktop/bundle/worker/worker status
+          desktop/bundle/worker/worker selftest
       - name: FFmpeg ophalen
         run: scripts/fetch-ffmpeg.sh ${{ matrix.system }}
       - name: Tests met de meegeleverde FFmpeg

@@ -17,6 +17,8 @@ import types
 import urllib.request
 from pathlib import Path
 
+RATE = 16000
+
 MODELS = {
     "face.tflite": (
         "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
@@ -48,21 +50,44 @@ def model_file(directory, name):
     return str(path)
 
 
-def ffmpeg_read(args, size):
+def ffmpeg_read_all(args, sink):
+    """Hand everything ffmpeg produces to `sink`, including a shorter last block."""
+    for block in ffmpeg_read(args, 1 << 16, partial=True):
+        sink(block)
+
+
+def ffmpeg_read(args, size, partial=False):
     """Yield raw blocks of `size` bytes from ffmpeg."""
     ffmpeg = os.environ.get("CUTLINE_FFMPEG", "ffmpeg")
     cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe", *args, "pipe:1"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
         while True:
             block = p.stdout.read(size)
-            if len(block) < size:
+            if len(block) < size and not partial or not block:
                 break
             yield block
     if p.returncode:
         raise RuntimeError("FFmpeg kon het bestand niet lezen")
 
 
+def read_sound(np, path):
+    """Mono 16 kHz samples between -1 and 1."""
+    raw = bytearray()
+    args = ["-i", path, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le"]
+    ffmpeg_read_all(args, raw.extend)
+    return np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+
+
+def without(*names):
+    """Stands in for libraries that a dependency imports but that are never used here.
+    Leaving them out saves hundreds of megabytes in the installer."""
+    for name in names:
+        sys.modules.setdefault(name, types.ModuleType(name))
+
+
 def transcribe(a):
+    without("av")  # only for reading files, which FFmpeg does
+    import numpy as np
     from faster_whisper import WhisperModel
 
     model = WhisperModel(
@@ -73,7 +98,7 @@ def transcribe(a):
         cpu_threads=a.threads,
     )
     segments, info = model.transcribe(
-        a.input,
+        read_sound(np, a.input),
         language=a.language or None,
         word_timestamps=True,
         vad_filter=True,
@@ -90,10 +115,7 @@ def transcribe(a):
 
 
 def detect(a):
-    # mediapipe imports these only for drawing results on screen, which is not done here.
-    # Leaving them out saves hundreds of megabytes in the installer.
-    for name in ("cv2", "matplotlib", "matplotlib.pyplot"):
-        sys.modules.setdefault(name, types.ModuleType(name))
+    without("cv2", "matplotlib", "matplotlib.pyplot")  # only for drawing results on screen
     import mediapipe as mp
     import numpy as np
     from mediapipe.tasks import python as tasks
@@ -141,8 +163,6 @@ def detect(a):
 
 # --- speaker separation -------------------------------------------------------------------
 
-RATE = 16000
-
 
 def mfcc(np, x):
     """20 mel-cepstral coefficients per 10 ms frame."""
@@ -185,8 +205,7 @@ def diarize(a):
     different voices; it does not identify people."""
     import numpy as np
 
-    raw = b"".join(ffmpeg_read(["-i", a.input, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le"], 3200))
-    x = np.frombuffer(raw, np.int16).astype(np.float64) / 32768
+    x = read_sound(np, a.input).astype(np.float64)
     words = json.loads(Path(a.words).read_text())
     # Turn words into speech stretches, then into windows of about 1.6 seconds.
     stretches = []
@@ -284,9 +303,25 @@ def status(_):
     return {"transcribe": has("faster_whisper"), "detect": has("mediapipe"), "diarize": has("numpy")}
 
 
+def selftest(_):
+    """Loads every library for real; an incomplete installation fails here."""
+    without("av", "cv2", "matplotlib", "matplotlib.pyplot")
+    import ctranslate2
+    import mediapipe  # noqa: F401
+    import numpy as np
+    import onnxruntime  # noqa: F401
+    from faster_whisper import WhisperModel  # noqa: F401
+    from faster_whisper.vad import get_speech_timestamps
+    from mediapipe.tasks.python import vision  # noqa: F401
+
+    # Runs the bundled voice detector, which needs its model file and the ONNX runtime.
+    get_speech_timestamps(np.zeros(RATE, np.float32))
+    return {"ok": True, "compute": sorted(ctranslate2.get_supported_compute_types("cpu"))}
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["status", "transcribe", "detect", "diarize"])
+    p.add_argument("command", choices=["status", "selftest", "transcribe", "detect", "diarize"])
     p.add_argument("--input")
     p.add_argument("--output")
     p.add_argument("--models", default="models")
@@ -302,7 +337,7 @@ def main():
     p.add_argument("--speakers", type=int, default=0)
     a = p.parse_args()
     try:
-        result = {"status": status, "transcribe": transcribe, "detect": detect, "diarize": diarize}[a.command](a)
+        result = {"status": status, "selftest": selftest, "transcribe": transcribe, "detect": detect, "diarize": diarize}[a.command](a)
     except ImportError as e:
         sys.exit(f"Python-onderdeel '{e.name}' is niet geïnstalleerd")
     except Exception as e:  # the server shows the last line to the user

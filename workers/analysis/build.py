@@ -9,7 +9,7 @@ from pathlib import Path
 
 here = Path(__file__).parent
 out = Path(sys.argv[1]).resolve()
-unused = ["cv2", "matplotlib", "tkinter", "IPython", "pytest", "setuptools", "scipy", "pandas"]
+unused = ["av", "cv2", "matplotlib", "tkinter", "IPython", "pytest", "setuptools", "scipy", "pandas"]
 subprocess.run(
     [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", "worker",

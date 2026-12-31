@@ -18,7 +18,6 @@ De code is er, maar deze onderdelen konden tijdens de ontwikkeling niet in het e
 
 - **Video-encoders van NVIDIA, Intel en AMD.** Het programma test bij het starten welke encoder werkt en valt anders terug op de processor.
 - **De AI-providers zelf.** De drie protocollen zijn getest tegen een nagebouwde server, niet met echte accounts.
-- **Lokale spraakherkenning (Whisper).** Het model kon in de ontwikkelomgeving niet worden gedownload.
 
 ## Volgende stappen
 

@@ -49,7 +49,7 @@ git tag v0.1.0 && git push origin v0.1.0
 cd frontend && npm ci && npm run build && cd .. && cargo build --release -p cutline-server
 ```
 
-Bij het eerste bezoek maak je het beheerdersaccount aan. Doe dit voordat je de server voor anderen bereikbaar maakt. Zet er een proxy met HTTPS voor en gebruik `CUTLINE_SECURE_COOKIES=true`.
+Bij het eerste bezoek maak je het beheerdersaccount aan. Doe dit voordat je de server voor anderen bereikbaar maakt. Zet er een proxy met HTTPS voor en gebruik `CUTLINE_SECURE_COOKIES=true`. Gebruikers mogen zelf adressen van AI-providers instellen, ook binnen je netwerk (nodig voor lokale modellen); geef dus alleen accounts aan mensen die je vertrouwt.
 
 | Variabele | Standaard | Betekenis |
 |---|---|---|
