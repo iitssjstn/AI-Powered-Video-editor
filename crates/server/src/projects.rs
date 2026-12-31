@@ -7,7 +7,7 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::Json;
-use cutline_core::{apply_all, captions, command::Cue, Catalog, Command, Timeline};
+use cutline_core::{apply_all, captions, command::Cue, taste::Taste, Catalog, Command, Timeline};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +16,8 @@ use std::collections::HashMap;
 
 /// Unnamed revisions kept per project; named versions are never pruned.
 const HISTORY: i64 = 500;
+/// Names of versions in which a video is put together from scratch.
+pub const BUILT: [&str; 2] = ["Montage samengesteld", "Samengesteld"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +101,7 @@ pub async fn check_owner(app: &App, user: &str, id: &str) -> Result<()> {
     row(app, user, id).await.map(|_| ())
 }
 
-async fn revision(app: &App, project: &str, id: i64) -> Result<(Timeline, Option<i64>)> {
+pub async fn revision(app: &App, project: &str, id: i64) -> Result<(Timeline, Option<i64>)> {
     let r: Option<(Db<Timeline>, Option<i64>)> =
         sqlx::query_as("SELECT timeline, parent FROM revisions WHERE id = ? AND project_id = ?")
             .bind(id)
@@ -232,6 +234,39 @@ async fn store(app: &App, user: &str, r: &Row, t: &Timeline, label: &str, actor:
     tx.commit().await?;
     changed(app, user, &r.id, rev, actor, label);
     load(app, user, &r.id).await
+}
+
+/// Keeps a suggestion that was not chosen as a version next to the current one. The project does
+/// not change, but the user can still go back to it, and it says something about their taste.
+pub async fn shelve(
+    app: &App,
+    user: &str,
+    id: &str,
+    commands: &[Command],
+    label: &str,
+) -> Result<Option<i64>> {
+    let _guard = app.edit_lock.lock().await;
+    let r = row(app, user, id).await?;
+    let (timeline, _) = revision(app, id, r.revision).await?;
+    // It may build on another suggestion that was not chosen either.
+    let Ok(next) = apply_all(&timeline, commands, &catalog(app, id).await?) else { return Ok(None) };
+    let mut tx = app.db.begin().await?;
+    let rev = insert_revision(&mut tx, id, Some(r.revision), label, Actor::Ai, &next).await?;
+    tx.commit().await?;
+    Ok(Some(rev))
+}
+
+/// Notes which task made an automatic version and the habits it followed, to learn from later.
+pub async fn sign(app: &App, revision: i64, task: &str, taste: &Taste) -> Result<()> {
+    sqlx::query(
+        "UPDATE revisions SET task_id = ?, taste = ? WHERE id = ? AND actor = 'ai' AND task_id IS NULL",
+    )
+    .bind(task)
+    .bind(Db(taste))
+    .bind(revision)
+    .execute(&app.db)
+    .await?;
+    Ok(())
 }
 
 fn changed(app: &App, user: &str, id: &str, revision: i64, actor: Actor, label: &str) {
@@ -381,7 +416,7 @@ pub async fn create_from(
     let e = EditRequest {
         commands: vec![Command::ReplaceTimeline { timeline: Box::new(t) }],
         base_revision: None,
-        label: Some("Samengesteld".into()),
+        label: Some(BUILT[1].into()),
     };
     edit(app, user, &p.id, actor, e).await
 }

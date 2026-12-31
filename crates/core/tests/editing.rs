@@ -667,3 +667,98 @@ fn effects_at_several_moments_do_not_disturb_each_other() {
         );
     }
 }
+
+#[test]
+fn effects_are_recognised_afterwards() {
+    let (tl, m) = setup();
+    let base = apply_all(&tl, &[pair("a", 0.0, 0.0, 10.0)], &m).unwrap();
+    let all = serde_json::json!(schemars::schema_for!(effects::Preset)).to_string();
+    let names: Vec<&str> =
+        all.split('"').filter(|n| n.chars().all(|c| c.is_ascii_lowercase() || c == '_')).collect();
+    let mut known = 0;
+    for name in names {
+        let Ok(effect) = serde_json::from_value::<effects::Preset>(serde_json::json!(name)) else { continue };
+        if effect == effects::Preset::None {
+            continue;
+        }
+        known += 1;
+        let go = |strength, start, end| Command::ApplyEffect {
+            effect,
+            strength: Some(strength),
+            clip_ids: None,
+            start,
+            end,
+        };
+        for strength in [0.3, 0.55, 1.0] {
+            let whole = apply_all(&base, &[go(strength, None, None)], &m).unwrap();
+            let found = effects::find(&whole.tracks[0].clips[0]);
+            assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [effect], "{name} at {strength}");
+            // These belong to a whole clip.
+            if ["blur_background", "green_screen"].contains(&name) {
+                continue;
+            }
+            let part = apply_all(&base, &[go(strength, Some(4.0), Some(5.5))], &m).unwrap();
+            let found = effects::find(&part.tracks[0].clips[0]);
+            assert_eq!(
+                found.iter().map(|f| f.0).collect::<Vec<_>>(),
+                [effect],
+                "part of {name} at {strength}"
+            );
+            assert!(
+                (found[0].1 - 4.0).abs() < 0.03 && found[0].2 > 4.2 && found[0].2 < 5.6,
+                "{name}: {found:?}"
+            );
+            // A look on top of it does not hide it, and a cut leaves it recognisable.
+            let film = Command::ApplyEffect {
+                effect: effects::Preset::Warm,
+                strength: Some(0.5),
+                clip_ids: None,
+                start: None,
+                end: None,
+            };
+            let cut = apply_all(&part, &[Command::Split { time: 4.1, clip_ids: None }], &m).unwrap();
+            let halves: Vec<_> = cut.tracks[0].clips.iter().flat_map(effects::find).map(|f| f.0).collect();
+            assert!(
+                halves.contains(&effect) && halves.iter().all(|h| *h == effect),
+                "{name} after a cut: {halves:?}"
+            );
+            if ["shake", "flash", "pixelate", "punch_in", "glitch", "spin"].contains(&name) {
+                let both = apply_all(&base, &[film, go(strength, Some(4.0), Some(5.5))], &m).unwrap();
+                let found: Vec<_> =
+                    effects::find(&both.tracks[0].clips[0]).into_iter().map(|f| f.0).collect();
+                assert!(
+                    found.contains(&effect) && found.contains(&effects::Preset::Warm),
+                    "{name} over a look: {found:?}"
+                );
+            }
+        }
+    }
+    assert!(known > 25, "{known}");
+    assert!(effects::find(&base.tracks[0].clips[0]).is_empty());
+}
+
+#[test]
+fn adjusting_the_start_of_a_clip_keeps_its_transition() {
+    let (tl, m) = setup();
+    let whip = Transition { kind: TransitionKind::Whip, duration: 0.4 };
+    let set = Command::SetTransition { clip_id: "b".into(), transition: Some(whip.clone()) };
+    let tl = apply_all(&tl, &[pair("a", 0.0, 0.0, 4.0), pair("b", 4.0, 10.0, 14.0), set], &m).unwrap();
+    let trim = |start, ripple| {
+        let c = Command::TrimClip { clip_id: "b".into(), start: Some(start), end: None, ripple };
+        apply_all(&tl, &[c], &m).unwrap()
+    };
+    for start in [4.5, 3.5] {
+        let closer = trim(start, true);
+        assert_eq!(closer.tracks[0].clips[1].transition_in, Some(whip.clone()), "{start}");
+        assert!(closer.tracks[1].clips[1].transition_in.is_some(), "the sound as well");
+        assert_in_sync(&closer);
+    }
+    let short = trim(7.8, true);
+    assert!((short.tracks[0].clips[1].transition_in.as_ref().unwrap().duration - 0.2).abs() < 1e-9);
+    // With a gap in between there is nothing to come from.
+    assert_eq!(trim(5.0, false).tracks[0].clips[1].transition_in, None);
+    // The second half of a clip that is cut in two starts without one.
+    let halves = apply_all(&tl, &[Command::Split { time: 6.0, clip_ids: None }], &m).unwrap();
+    let kinds: Vec<bool> = halves.tracks[0].clips.iter().map(|c| c.transition_in.is_some()).collect();
+    assert_eq!(kinds, [false, true, false]);
+}

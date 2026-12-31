@@ -7,6 +7,7 @@ import { attempt, saveSettings, toast, useStore } from "../store";
 import type { Profile, Provider, Purpose, Usage, UserInfo } from "../types";
 import { Dialog } from "./Dialog";
 import { Row } from "./Inspector";
+import { StyleTab } from "./StyleTab";
 
 const KINDS: Record<string, [string, string]> = {
   anthropic: ["Anthropic Claude", ""],
@@ -564,9 +565,10 @@ function SystemTab() {
 }
 
 export function SettingsDialog() {
-  const { user, system } = useStore();
+  const { user, system, settingsTab } = useStore();
   const tabs: [string, () => ReactNode][] = [
     ["AI-modellen", Models],
+    ["Mijn stijl", StyleTab],
     ["Privacy", PrivacyTab],
     ["Montageprofielen", Profiles],
     ["Sneltoetsen", Keys],
@@ -574,7 +576,7 @@ export function SettingsDialog() {
     ...(user?.role === "admin" && !system?.desktop ? [["Gebruikers", Users] as [string, () => ReactNode]] : []),
     ["Systeem", SystemTab],
   ];
-  const [n, setN] = useState(0);
+  const [n, setN] = useState(() => Math.max(0, tabs.findIndex(([l]) => l === settingsTab)));
   const Tab = tabs[n][1];
   return (
     <Dialog title="Instellingen" wide>

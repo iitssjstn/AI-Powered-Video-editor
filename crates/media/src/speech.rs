@@ -3,9 +3,6 @@
 use crate::analyze::{AudioAnalysis, Span, LOUDNESS_RATE};
 use cutline_core::Word;
 
-/// Quiet to keep after speech. Longer than before it: the end of a sentence fades out.
-pub const AFTER: f64 = 0.25;
-pub const BEFORE: f64 = 0.15;
 /// Smallest distance to a neighbouring word that is left out.
 const CLEAR: f64 = 0.06;
 
@@ -66,8 +63,9 @@ fn runs(v: &[bool], value: bool) -> Vec<(usize, usize)> {
 }
 
 /// Moves the edges of a chosen part a little, so the first and last word are heard completely and
-/// nothing is heard of the words around it.
-pub fn fit(part: &Span, duration: f64, pauses: &[Span], words: &[Word]) -> Span {
+/// nothing is heard of the words around it. `room` is the quiet to keep before and after speech.
+pub fn fit(part: &Span, duration: f64, pauses: &[Span], words: &[Word], room: (f64, f64)) -> Span {
+    let (lead, tail) = room;
     let (from, to) = (part.start, part.end);
     let inside: Vec<usize> = (0..words.len())
         .filter(|i| word_end(&words[*i]) > from + 0.08 && words[*i].start < to - 0.08)
@@ -94,7 +92,7 @@ pub fn fit(part: &Span, duration: f64, pauses: &[Span], words: &[Word]) -> Span 
             (None, Some(i)) => (words[i].end + CLEAR).min(begins),
             (None, None) => 0.0,
         };
-        start = from.clamp(room, (begins - BEFORE).max(room));
+        start = from.clamp(room, (begins - lead).max(room));
 
         let w = &words[last];
         let after = words.get(last + 1).map(|n| n.start.max(word_end(w)));
@@ -104,18 +102,18 @@ pub fn fit(part: &Span, duration: f64, pauses: &[Span], words: &[Word]) -> Span 
         });
         let stops = pause.map_or(w.end, |p| p.start);
         let room = after.map_or(duration, |a| a - CLEAR).max(stops);
-        end = to.clamp((stops + AFTER).min(room), room);
+        end = to.clamp((stops + tail).min(room), room);
     } else if words.is_empty() {
         let around = |t: f64| pauses.iter().find(|p| p.start <= t && t < p.end);
         // In the middle of speech: on to the pause that comes, or back to the one that was.
         if let Some(p) = around(to).or_else(|| pauses.iter().find(|p| (0.0..=1.0).contains(&(p.start - to))))
         {
-            end = to.max(p.start + AFTER).min(p.end.max(to));
+            end = to.max(p.start + tail).min(p.end.max(to));
         }
         if let Some(p) =
             around(from).or_else(|| pauses.iter().rfind(|p| (0.0..=1.0).contains(&(from - p.end))))
         {
-            start = from.min(p.end - BEFORE).max(p.start.min(from));
+            start = from.min(p.end - lead).max(p.start.min(from));
         }
     }
     let (start, end) = (start.max(0.0), end.min(duration));

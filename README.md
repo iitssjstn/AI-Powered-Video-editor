@@ -37,6 +37,8 @@ Voor de **AI-chat** kies je onder Instellingen, AI-modellen een provider: Claude
 
 Je kunt live meekijken op de tijdlijn: elke knip, elk stuk dat verdwijnt en elke ondertitel die erbij komt. De snelheid kies je boven de tijdlijn.
 
+**Mijn stijl.** Cutline leert van wat jij aan het werk van de AI verandert. Zet je knippen steeds iets later, haal je bepaalde effecten telkens weg of geef je ondertitels je eigen opmaak, dan wordt dat een regel waar de AI en de snelle acties zich aan houden. Eén keer iets veranderen valt op, twee keer maakt een regel. Je ziet alle regels onder Instellingen, Mijn stijl. Daar kun je ze aanpassen, uitzetten, vergeten of er zelf een bij typen. Je kunt het ook gewoon zeggen: “voortaan geen muziek onder de intro”. Is een video niet goed, klik dan op **Kan beter**, kies wat er mis was en laat hem opnieuw maken. Wat Cutline leert, blijft op je eigen computer.
+
 Elke stap van de AI is terug te draaien. Je originele bestanden worden nooit gewijzigd.
 
 ## Documentatie

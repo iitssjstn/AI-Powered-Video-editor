@@ -6,7 +6,7 @@ use crate::auth::Auth;
 use crate::error::{bad, conflict, missing, Result};
 use crate::media::{self, AnalyzeRequest, Stage, Transcript};
 use crate::settings::{self, Purpose};
-use crate::{agent, new_id, now, projects, tools, webhooks, worker, App};
+use crate::{agent, new_id, now, projects, style, tools, webhooks, worker, App};
 use axum::extract::{Path, Query, Request, State};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -753,7 +753,7 @@ pub async fn start_render(app: &App, user: &str, project: &str, s: ExportSetting
         return Err(bad("de tijdlijn is leeg"));
     }
     // The export shows the project as it is now, even when editing continues.
-    let state = json!({"timeline": p.timeline});
+    let state = json!({"timeline": p.timeline, "revision": p.revision});
     create_with_state(
         app,
         user,
@@ -845,13 +845,23 @@ fn output(app: &App, t: &Task) -> Result<(PathBuf, String)> {
 
 // --- routes ------------------------------------------------------------------------------------
 
+/// Exporting a video, or fetching one the AI exported, means the user is happy with it.
+fn approved(app: &App, a: &Auth, t: &Task) {
+    let revision = t.state.as_ref().and_then(|s| s["revision"].as_i64());
+    if let (false, Some(project), Some(revision)) = (a.via_key, &t.project_id, revision) {
+        style::learn_later(app, &a.user_id, project, revision, t.created_at);
+    }
+}
+
 async fn post_render(
     State(app): State<App>,
     a: Auth,
     Path(id): Path<String>,
     Json(b): Json<RenderBody>,
 ) -> Result<Json<Task>> {
-    Ok(Json(start_render(&app, &a.user_id, &id, b.settings).await?))
+    let t = start_render(&app, &a.user_id, &id, b.settings).await?;
+    approved(&app, &a, &t);
+    Ok(Json(t))
 }
 async fn list(
     State(app): State<App>,
@@ -899,7 +909,9 @@ async fn resume(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
     Ok(Json(load(&app, &a.user_id, &id).await?))
 }
 async fn download(State(app): State<App>, a: Auth, Path(id): Path<String>, req: Request) -> Result<Response> {
-    let (path, name) = output(&app, &load(&app, &a.user_id, &id).await?)?;
+    let t = load(&app, &a.user_id, &id).await?;
+    let (path, name) = output(&app, &t)?;
+    approved(&app, &a, &t);
     media::serve(path, req, Some(name)).await
 }
 /// Saves an export through the system's dialog. Desktop app only.
@@ -909,7 +921,8 @@ async fn save(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result
         .clone()
         .filter(|_| !a.via_key)
         .ok_or_else(|| bad("dit kan alleen in het geïnstalleerde programma"))?;
-    let (path, name) = output(&app, &load(&app, &a.user_id, &id).await?)?;
+    let t = load(&app, &a.user_id, &id).await?;
+    let (path, name) = output(&app, &t)?;
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
         match d.save_file(&name) {
             Some(to) => std::fs::copy(path, to).map(|_| true),
@@ -918,6 +931,9 @@ async fn save(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result
     })
     .await
     .map_err(anyhow::Error::from)??;
+    if saved {
+        approved(&app, &a, &t);
+    }
     Ok(Json(json!({"saved": saved})))
 }
 async fn task_usage(

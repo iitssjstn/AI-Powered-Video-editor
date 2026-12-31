@@ -224,6 +224,25 @@ export interface UserSettings {
   whisper_model: string;
   shortcuts: Record<string, string>;
   theme: "dark" | "light" | "system";
+  learning: boolean;
+}
+export interface StyleRule {
+  /** Name of the habit for learned rules. */
+  id: string;
+  text: string;
+  origin: "learned" | "told" | "own";
+  enabled: boolean;
+  /** Seen in `times` of the latest `of` videos. */
+  times: number;
+  of: number;
+  value?: number | null;
+  range?: { min: number; max: number; step: number; percent: boolean } | null;
+}
+export interface Style {
+  learning: boolean;
+  rules: StyleRule[];
+  noticed: StyleRule[];
+  videos: { id: string; name: string; at: number; kept?: number | null; good?: boolean | null; reasons: string[]; changes: string[] }[];
 }
 export interface Provider {
   id: string;

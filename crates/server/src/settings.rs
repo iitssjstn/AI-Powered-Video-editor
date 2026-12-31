@@ -79,6 +79,8 @@ pub struct Settings {
     pub shortcuts: HashMap<String, String>,
     /// dark, light or system.
     pub theme: String,
+    /// Learn from what the user changes about automatic edits. Stays on this computer.
+    pub learning: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +91,7 @@ impl Default for Settings {
             whisper_model: "small".into(),
             shortcuts: HashMap::new(),
             theme: "dark".into(),
+            learning: true,
         }
     }
 }

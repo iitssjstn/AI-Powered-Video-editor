@@ -4,13 +4,14 @@ import { api, get, post } from "../lib/api";
 import { clock, money } from "../lib/format";
 import { attempt, openDialog, openProject, refresh, restore, toast, useStore } from "../store";
 import type { ChatMessage, Plan, Task, Usage } from "../types";
+import { Rating, StyleLink } from "./StyleTab";
 
 const TOOLS: Record<string, string> = {
   list_media: "Media bekeken", analyze_media: "Media geanalyseerd", get_analysis: "Analyse gelezen", get_transcript: "Transcript gelezen", search_transcript: "In spraak gezocht",
   find_highlights: "Hoogtepunten gezocht", view_source_frames: "Beelden bekeken", view_timeline_frames: "Resultaat bekeken", get_timeline: "Tijdlijn bekeken", check_result: "Resultaat gecontroleerd",
   edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", add_effects: "Effecten toegevoegd", auto_effects: "Effecten geplaatst", build_montage: "Montage samengesteld", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
   reframe: "Beeldformaat aangepast", enhance_audio: "Geluid verbeterd", duck_music: "Muziek afgestemd op spraak", auto_zoom: "Ingezoomd", create_short: "Losse video gemaakt",
-  make_shorts: "Shorts gemaakt", auto_highlights: "Hoogtepunten gemonteerd", start_export: "Export gestart", propose_plan: "Plan gemaakt",
+  make_shorts: "Shorts gemaakt", auto_highlights: "Hoogtepunten gemonteerd", start_export: "Export gestart", propose_plan: "Plan gemaakt", remember: "Onthouden",
 };
 const MODES = { assistant: ["Voorstellen", "De AI doet suggesties; jij kiest wat wordt toegepast."], assisted: ["Eerst een plan", "De AI voert uit nadat jij het plan hebt goedgekeurd."], autopilot: ["Autopilot", "De AI voert de hele montage zelfstandig uit."] } as const;
 type Mode = keyof typeof MODES;
@@ -99,6 +100,7 @@ function Suggestions({ task }: { task: Task }) {
 
 function Finished({ task }: { task: Task }) {
   const [usage, setUsage] = useState<Usage[] | null>(null);
+  const [undone, setUndone] = useState(false);
   const revision = useStore((s) => s.project!.revision);
   useEffect(() => {
     void get<Usage[]>(`/tasks/${task.id}/usage`).then(setUsage).catch(() => {});
@@ -123,11 +125,13 @@ function Finished({ task }: { task: Task }) {
         )}
         <span className="flex-1" />
         {r.first_revision && r.first_revision !== r.last_revision && revision !== r.first_revision && (
-          <button className="flex items-center gap-1 hover:text-ink" onClick={() => void restore(r.first_revision)}>
+          <button className="flex items-center gap-1 hover:text-ink" onClick={() => void restore(r.first_revision).then(() => setUndone(true))}>
             <Undo2 size={13} /> Alles terugdraaien
           </button>
         )}
       </div>
+      {r.style?.length > 0 && <div title={r.style.join("\n")}>Rekening gehouden met {r.style.length === 1 ? "1 regel" : `${r.style.length} regels`} uit Mijn stijl</div>}
+      {task.kind === "ai" && task.status === "completed" && <Rating task={task} undone={undone} />}
     </div>
   );
 }
@@ -252,6 +256,7 @@ export function AiPanel() {
             Kies eerst een AI-model onder <u>Instellingen</u>. De snelle acties werken ook zonder.
           </button>
         )}
+        <StyleLink />
         <textarea
           className="field resize-none"
           rows={3}
