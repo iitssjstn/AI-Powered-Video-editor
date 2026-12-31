@@ -60,16 +60,32 @@ fn normalize(v: &mut [f64]) {
     }
 }
 
-pub fn find(
+/// What stands out in each second, from sound, movement and speech.
+struct Signals {
+    loud: Vec<f64>,
+    motion: Vec<f64>,
+    speech: Vec<f64>,
+    excited: Vec<f64>,
+    score: Vec<f64>,
+}
+
+/// How interesting each second is, compared to the rest of the same source.
+pub fn interest(
     duration: f64,
     audio: Option<&AudioAnalysis>,
     visual: Option<&VisualAnalysis>,
     words: &[Word],
-    count: usize,
-    length: f64,
-) -> Vec<Highlight> {
+) -> Vec<f64> {
+    signals(duration, audio, visual, words).score
+}
+
+fn signals(
+    duration: f64,
+    audio: Option<&AudioAnalysis>,
+    visual: Option<&VisualAnalysis>,
+    words: &[Word],
+) -> Signals {
     let n = duration.ceil().max(1.0) as usize;
-    let length = length.clamp(1.0, duration);
     let mut loud = vec![0f64; n];
     let mut motion = vec![0f64; n];
     let mut speech = vec![0f64; n];
@@ -116,6 +132,20 @@ pub fn find(
     let score: Vec<f64> = (0..n)
         .map(|i| loud[i] + 0.7 * motion[i] + 0.4 * speech[i] + 1.2 * excited[i].min(3.0) - 1.5 * quiet[i])
         .collect();
+    Signals { loud, motion, speech, excited, score }
+}
+
+pub fn find(
+    duration: f64,
+    audio: Option<&AudioAnalysis>,
+    visual: Option<&VisualAnalysis>,
+    words: &[Word],
+    count: usize,
+    length: f64,
+) -> Vec<Highlight> {
+    let n = duration.ceil().max(1.0) as usize;
+    let length = length.clamp(1.0, duration);
+    let Signals { loud, motion, speech, excited, score } = signals(duration, audio, visual, words);
     let mut sum = vec![0f64; n + 1];
     for i in 0..n {
         sum[i + 1] = sum[i] + score[i];

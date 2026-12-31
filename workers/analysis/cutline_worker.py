@@ -88,7 +88,7 @@ def without(*names):
 def transcribe(a):
     without("av")  # only for reading files, which FFmpeg does
     import numpy as np
-    from faster_whisper import WhisperModel
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
 
     model = WhisperModel(
         a.model,
@@ -97,8 +97,10 @@ def transcribe(a):
         download_root=str(Path(a.models) / "whisper"),
         cpu_threads=a.threads,
     )
-    segments, info = model.transcribe(
+    # Several stretches of speech at once: about twice as fast on a processor, with the same words.
+    segments, info = BatchedInferencePipeline(model=model).transcribe(
         read_sound(np, a.input),
+        batch_size=4,
         language=a.language or None,
         word_timestamps=True,
         vad_filter=True,

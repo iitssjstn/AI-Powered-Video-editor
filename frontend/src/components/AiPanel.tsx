@@ -230,7 +230,10 @@ export function AiPanel() {
         {active && (
           <div className="flex items-center gap-2 text-dim" role="status">
             <LoaderCircle size={15} className="animate-spin text-accent" />
-            <span className="flex-1">{TOOLS[active.message] ?? (active.message || "In de wachtrij")}…</span>
+            <span className="flex-1">
+              {TOOLS[active.message] ?? (active.message || "In de wachtrij")}
+              {active.message.includes("%") ? "" : "…"}
+            </span>
             <button className="btn h-7" onClick={() => void attempt(() => post(`/tasks/${active.id}/cancel`))}>
               <Square size={11} fill="currentColor" /> Stop
             </button>

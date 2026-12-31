@@ -489,7 +489,7 @@ impl Client {
         audio: Vec<u8>,
         language: Option<&str>,
     ) -> Result<(String, Vec<(String, f64, f64)>), AiError> {
-        if matches!(self.kind, ProviderKind::Anthropic | ProviderKind::Gemini) {
+        if !self.kind.transcribes() {
             return Err(AiError::Api {
                 status: 400,
                 message: "deze provider kan geen spraak uitschrijven".into(),

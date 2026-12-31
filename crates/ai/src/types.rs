@@ -29,6 +29,10 @@ impl ProviderKind {
             Self::Custom => "",
         }
     }
+    /// Whether the provider can turn speech into text. The others only have chat models.
+    pub fn transcribes(self) -> bool {
+        !matches!(self, Self::Anthropic | Self::Gemini | Self::Openrouter | Self::Nvidia)
+    }
     pub fn needs_key(self) -> bool {
         matches!(self, Self::Openai | Self::Anthropic | Self::Gemini | Self::Openrouter | Self::Nvidia)
     }
