@@ -30,6 +30,8 @@ De code is er, maar deze onderdelen konden tijdens de ontwikkeling niet in het e
 7. Onderbroken uploads hervatten.
 8. Verschillende stijlen naast elkaar, bijvoorbeeld per kanaal. Nu is er alleen onderscheid tussen horizontaal en verticaal.
 
+9. Een eigen AI die leert monteren van bewaarde montages. Een eerste model, getraind op 9.000 openbare video's (Mr. HiSum, CC BY 4.0, kenmerken van TripleSumm), was op 50 door mensen beoordeelde video's (TVSum) niet beter dan de huidige puntentelling: 0,13 tegen 0,14. Het zit daarom niet in Cutline. Openbare voorbeelden laten zien wat kijkers terugspoelen, niet hoe een editor knipt.
+
 ## Afwijkingen van het oorspronkelijke plan
 
 - **SQLite in plaats van PostgreSQL, en geen Docker.** Cutline is een programma dat je installeert. Een databaseserver of container past daar niet bij. Zie [architectuur](architectuur.md#belangrijke-keuzes).

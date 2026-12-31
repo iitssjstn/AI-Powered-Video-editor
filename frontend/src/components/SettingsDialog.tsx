@@ -19,6 +19,8 @@ const KINDS: Record<string, [string, string]> = {
   lm_studio: ["LM Studio", "http://localhost:1234/v1"],
   custom: ["Ander OpenAI-compatibel adres", "http://"],
 };
+/** Providers that only have chat models, so no speech recognition. */
+const DEAF = ["anthropic", "gemini", "openrouter", "nvidia"];
 const PURPOSES: Record<Purpose, [string, string]> = {
   editing: ["Montagebeslissingen", "De AI-chat. Ook gebruikt waar hieronder niets is gekozen."],
   video_analysis: ["Videoanalyse", "Scènes beschrijven."],
@@ -104,7 +106,9 @@ function ModelPicker({ purpose, providers, reload }: { purpose: Purpose; provide
     <div className="grid grid-cols-[1fr_170px_1fr] items-start gap-2">
       <div>
         <div>{PURPOSES[purpose][0]}</div>
-        <div className="text-xs text-dim">{PURPOSES[purpose][1]}</div>
+        <div className="text-xs text-dim">
+          {purpose === "transcription" && p && DEAF.includes(p.kind) ? `${p.name} kan geen spraak uitschrijven. Cutline doet dit nu op deze computer.` : PURPOSES[purpose][1]}
+        </div>
       </div>
       <select
         className="field"
@@ -119,7 +123,7 @@ function ModelPicker({ purpose, providers, reload }: { purpose: Purpose; provide
       >
         <option value="">{purpose === "transcription" ? "Lokaal" : "Niet ingesteld"}</option>
         {providers
-          .filter((x) => purpose !== "transcription" || !["anthropic", "gemini", "openrouter", "nvidia"].includes(x.kind) || x.id === provider)
+          .filter((x) => purpose !== "transcription" || !DEAF.includes(x.kind) || x.id === provider)
           .map((x) => (
             <option key={x.id} value={x.id}>
               {x.name}

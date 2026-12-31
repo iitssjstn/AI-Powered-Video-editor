@@ -225,6 +225,7 @@ export interface UserSettings {
   shortcuts: Record<string, string>;
   theme: "dark" | "light" | "system";
   learning: boolean;
+  examples: boolean;
 }
 export interface StyleRule {
   /** Name of the habit for learned rules. */
@@ -240,6 +241,8 @@ export interface StyleRule {
 }
 export interface Style {
   learning: boolean;
+  /** Corrected videos kept to train a model with. */
+  examples: { count: number; bytes: number };
   rules: StyleRule[];
   noticed: StyleRule[];
   videos: { id: string; name: string; at: number; kept?: number | null; good?: boolean | null; reasons: string[]; changes: string[] }[];

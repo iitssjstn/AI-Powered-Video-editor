@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "cutline-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "cutline-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "schemars",
  "serde",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "cutline-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "cutline-server",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "cutline-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "cosmic-text",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "cutline-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

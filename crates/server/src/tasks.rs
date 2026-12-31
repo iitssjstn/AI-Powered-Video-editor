@@ -102,6 +102,21 @@ impl Handle {
     pub fn cancelled(&self) -> bool {
         self.ctl.cancel.load(Ordering::Relaxed)
     }
+    /// The same work, but showing how far it is and how long it will still take.
+    fn timed(&self, what: String) -> Handle {
+        let (ctl, status) = (self.ctl.clone(), self.status.clone());
+        self.message(what.clone());
+        // Counts from the first sign of progress: loading a model says nothing about the speed.
+        let first: std::sync::OnceLock<(f64, std::time::Instant)> = Default::default();
+        let progress = Arc::new(move |p: f64| {
+            (ctl.progress)(p);
+            let (from, at) = first.get_or_init(|| (p, std::time::Instant::now()));
+            let left = at.elapsed().as_secs_f64() * (1.0 - p) / (p - from).max(1e-6);
+            let known = at.elapsed().as_secs_f64() > 8.0 && p - from > 0.02;
+            status.lock().unwrap().1 = how_far(&what, p, known.then_some(left));
+        });
+        Handle { ctl: Ctl { cancel: self.ctl.cancel.clone(), progress }, ..self.clone() }
+    }
     /// Runs blocking media work on its own thread.
     pub async fn blocking<T: Send + 'static>(
         &self,
@@ -110,6 +125,25 @@ impl Handle {
         let h = self.clone();
         tokio::task::spawn_blocking(move || f(h)).await?
     }
+}
+
+/// "Spraak uitschrijven: 23%, nog ongeveer 9 min".
+fn how_far(what: &str, p: f64, left: Option<f64>) -> String {
+    let percent = (p * 100.0).floor().clamp(0.0, 99.0);
+    match left {
+        _ if percent < 1.0 => what.into(),
+        None => format!("{what}: {percent}%"),
+        Some(l) if l < 60.0 => format!("{what}: {percent}%, nog minder dan een minuut"),
+        Some(l) => format!("{what}: {percent}%, nog ongeveer {} min", (l / 60.0).ceil()),
+    }
+}
+
+#[test]
+fn progress_is_readable() {
+    assert_eq!(how_far("Spraak", 0.004, None), "Spraak");
+    assert_eq!(how_far("Spraak", 0.02, None), "Spraak: 2%");
+    assert_eq!(how_far("Spraak", 0.25, Some(530.0)), "Spraak: 25%, nog ongeveer 9 min");
+    assert_eq!(how_far("Spraak", 0.99, Some(2.0)), "Spraak: 99%, nog minder dan een minuut");
 }
 
 pub enum Done {
@@ -410,7 +444,7 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
             if cached("visual", "1".into()).await? {
                 return Ok("cached");
             }
-            h.message(format!("Beeld analyseren: {}", m.name));
+            let h = &h.timed("Beeld analyseren".into());
             let fps = m.probe.fps;
             let v = h
                 .blocking(move |h| analyze::visual(&h.app.ffmpeg, &proxy, info.duration, fps, &h.ctl))
@@ -431,6 +465,7 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
             // the way there, speech recognition on this computer still works.
             let external = settings::model(app, user, Purpose::Transcription, false).await.ok().flatten();
             let mut found = None;
+            let external = external.filter(|e| e.client.kind.transcribes());
             if let Some(e) = external.filter(|e| e.local || e.privacy.audio) {
                 let variant = format!("{}:{language}", e.client.model);
                 if cached("transcript", variant.clone()).await? {
@@ -441,7 +476,6 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
                     Err(_) if h.cancelled() => anyhow::bail!(Cancelled),
                     Err(error) => {
                         tracing::warn!("transcription with {} failed: {error:#}", e.client.model);
-                        h.message("De provider kan dit niet uitschrijven; het gebeurt nu op deze computer");
                     }
                 }
             }
@@ -466,7 +500,7 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
             if cached("detect", "1".into()).await? {
                 return Ok("cached");
             }
-            h.message(format!("Personen en objecten zoeken: {}", m.name));
+            let h = &h.timed("Personen en objecten zoeken".into());
             let k = 640.0 / info.width.max(info.height) as f64;
             // Long recordings are sampled less often to keep the work bounded.
             let fps = (3600.0 / info.duration).clamp(0.25, 2.0);
@@ -653,12 +687,13 @@ async fn transcribe_here(
     model: &str,
     language: &str,
 ) -> anyhow::Result<Transcript> {
-    if !worker::has_whisper(&h.app, model) {
-        h.message(format!("Spraakmodel “{model}” downloaden (eenmalig)"));
-    }
     let proxy = m.derived(&h.app, "proxy.mp4");
     let input = proxy.to_string_lossy();
     let args = ["transcribe", "--input", &input, "--model", model, "--language", language].map(String::from);
+    let h = h.timed("Spraak uitschrijven op deze computer".into());
+    if !worker::has_whisper(&h.app, model) {
+        h.message(format!("Spraakmodel “{model}” downloaden (eenmalig)"));
+    }
     let v = h.blocking(move |h| worker::run(&h.app, &args, &h.ctl)).await?;
     let word = |w: &Value| {
         Some(Word { text: w["text"].as_str()?.into(), start: w["start"].as_f64()?, end: w["end"].as_f64()? })

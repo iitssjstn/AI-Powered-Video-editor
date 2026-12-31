@@ -81,6 +81,8 @@ pub struct Settings {
     pub theme: String,
     /// Learn from what the user changes about automatic edits. Stays on this computer.
     pub learning: bool,
+    /// Also keep corrected videos whole, as examples for a model of the user's own.
+    pub examples: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +94,7 @@ impl Default for Settings {
             shortcuts: HashMap::new(),
             theme: "dark".into(),
             learning: true,
+            examples: true,
         }
     }
 }

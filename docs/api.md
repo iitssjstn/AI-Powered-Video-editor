@@ -75,6 +75,7 @@ De tool `build_montage` schuift de randen van stukken een klein beetje op, zodat
 | `POST /style/rules` met `{"text": "Geen muziek onder de intro"}` | Eigen regel toevoegen |
 | `PUT /style/rules/{id}` met `{"enabled": false}`, `{"value": 0.4}` of `{"text": "…"}` | Regel uitzetten, het getal of de tekst wijzigen; `{"enabled": true}` bevestigt een vermoeden |
 | `DELETE /style/rules/{id}` of `DELETE /style` | Eén regel of alles vergeten |
+| `GET /style/examples` of `DELETE /style/examples` | Bewaarde montages downloaden (`made`, `final` en `recordings` per video) of wissen |
 | `POST /tasks/{id}/rating` met `{"good": false, "reasons": ["cut_off"], "note": "…"}` | Een AI-opdracht beoordelen |
 
 Montagetools volgen deze voorkeuren als je een instelling weglaat. Geef je zelf bijvoorbeeld `min_seconds` mee, dan geldt dat. Van exports met een API-key leert Cutline niet uit zichzelf, omdat daar meestal geen mens naar kijkt. Een beoordeling telt wel.

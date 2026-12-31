@@ -1,7 +1,7 @@
-import { Brain, Check, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
+import { Brain, Check, Download, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { del, post, put } from "../lib/api";
-import { when } from "../lib/format";
+import { bytes, when } from "../lib/format";
 import { attempt, loadStyle, openDialog, saveSettings, toast, useStore } from "../store";
 import type { Style, StyleRule, Task } from "../types";
 
@@ -122,6 +122,39 @@ export function StyleTab() {
         </span>
       </label>
 
+      <div className="space-y-2" data-testid="style-examples">
+        <label className="flex items-start gap-2.5">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={settings!.learning && settings!.examples}
+            disabled={!settings!.learning}
+            onChange={(e) => void saveSettings({ examples: e.target.checked })}
+          />
+          <span>
+            Mijn montages bewaren als lesmateriaal
+            <span className="block max-w-prose text-xs text-dim">
+              Voor een eigen AI die leert monteren zoals jij. Cutline bewaart wat de AI maakte, wat jij ervan maakte en wat er in de opname gezegd wordt, ook als je het project later verwijdert. De opname zelf wordt niet gekopieerd. Alles blijft op deze computer.
+            </span>
+          </span>
+        </label>
+        <div className="ml-6 flex items-center gap-2 text-xs text-dim">
+          <span>
+            {style.examples.count ? `${one(style.examples.count, "montage", "montages")} bewaard (${bytes(style.examples.bytes)})` : "Nog geen montages bewaard. Laat de AI een video maken, verbeter hem en exporteer hem."}
+          </span>
+          {style.examples.count > 0 && (
+            <>
+              <a className="btn h-7" href="/api/v1/style/examples" download>
+                <Download size={13} /> Opslaan als bestand
+              </a>
+              <button className="btn h-7" onClick={() => confirm("Alle bewaarde montages wissen? Je regels blijven staan.") && void attempt(() => del("/style/examples")).then(show)}>
+                <Trash2 size={13} /> Wissen
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
       <h3 className="font-semibold">Regels</h3>
       {rules.length ? (
         <ul className="space-y-1">
@@ -199,8 +232,8 @@ export function StyleTab() {
         </>
       )}
 
-      {(rules.length > 0 || videos.length > 0) && (
-        <button className="btn" onClick={() => confirm("Alles vergeten wat Cutline over je stijl weet, ook je eigen regels?") && void attempt(() => del("/style")).then(show)}>
+      {(rules.length > 0 || videos.length > 0 || style.examples.count > 0) && (
+        <button className="btn" onClick={() => confirm("Alles vergeten wat Cutline over je stijl weet, ook je eigen regels en bewaarde montages?") && void attempt(() => del("/style")).then(show)}>
           <Trash2 size={13} /> Alles vergeten
         </button>
       )}
