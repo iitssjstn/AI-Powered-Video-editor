@@ -15,7 +15,7 @@ impl Vault {
     pub fn open(data: &Path) -> Result<Self> {
         let key = match std::env::var("CUTLINE_SECRET_KEY") {
             Ok(v) if !v.is_empty() => {
-                hex::decode(v.trim()).context("CUTLINE_SECRET_KEY must be hexadecimal")?
+                hex::decode(v.trim()).context("CUTLINE_SECRET_KEY moet hexadecimaal zijn")?
             }
             _ => {
                 let path = data.join("secret.key");
@@ -24,10 +24,10 @@ impl Vault {
                     OsRng.fill_bytes(&mut k);
                     write_private(&path, hex::encode(k).as_bytes())?;
                 }
-                hex::decode(std::fs::read_to_string(&path)?.trim()).context("secret.key is damaged")?
+                hex::decode(std::fs::read_to_string(&path)?.trim()).context("secret.key is beschadigd")?
             }
         };
-        anyhow::ensure!(key.len() == 32, "the secret key must be 32 bytes");
+        anyhow::ensure!(key.len() == 32, "de geheime sleutel moet 32 bytes lang zijn");
         Ok(Self(Aes256Gcm::new_from_slice(&key).map_err(|e| anyhow!("{e}"))?))
     }
 
@@ -38,17 +38,18 @@ impl Vault {
         out.extend(
             self.0
                 .encrypt(Nonce::from_slice(&nonce), plain.as_bytes())
-                .map_err(|_| anyhow!("encryption failed"))?,
+                .map_err(|_| anyhow!("versleutelen is mislukt"))?,
         );
         Ok(STANDARD.encode(out))
     }
 
     pub fn open_secret(&self, sealed: &str) -> Result<String> {
         let raw = STANDARD.decode(sealed)?;
-        anyhow::ensure!(raw.len() > 12, "damaged secret");
-        let plain = self.0.decrypt(Nonce::from_slice(&raw[..12]), &raw[12..]).map_err(|_| {
-            anyhow!("a stored key cannot be read with the current secret key; enter it again")
-        })?;
+        anyhow::ensure!(raw.len() > 12, "beschadigd geheim");
+        let plain = self
+            .0
+            .decrypt(Nonce::from_slice(&raw[..12]), &raw[12..])
+            .map_err(|_| anyhow!("een opgeslagen API-key is niet meer leesbaar; vul hem opnieuw in"))?;
         Ok(String::from_utf8(plain)?)
     }
 }

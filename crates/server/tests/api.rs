@@ -421,7 +421,7 @@ async fn history_undo_redo_and_conflicts() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(v["error"]["message"].as_str().unwrap().contains("no clip to split"));
+    assert!(v["error"]["message"].as_str().unwrap().contains("ligt geen clip"));
 }
 
 #[tokio::test]
@@ -454,7 +454,7 @@ async fn captions_shorts_and_subtitles() {
     assert_eq!(short["timeline"]["tracks"][0]["clips"][0]["transform"]["fit"], "cover");
     let t = s.tool(&id, "check_result", json!({"target_seconds": 60})).await;
     let report = t["result"]["text"].as_str().unwrap();
-    assert!(report.contains("length differs") && report.contains("LUFS"), "{report}");
+    assert!(report.contains("de lengte wijkt") && report.contains("LUFS"), "{report}");
     let r = s.http.get(format!("{}/projects/{id}/frame?t=1&height=180", s.base)).send().await.unwrap();
     assert_eq!(&r.bytes().await.unwrap()[1..4], b"PNG");
 }
@@ -492,7 +492,7 @@ async fn autopilot_edits_and_reports_cost() {
     assert!(!first.contains(env!("CARGO_TARGET_TMPDIR")), "no storage paths go to the model");
     let refused =
         seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(refused.starts_with("Error:") && refused.contains("run_shell"), "{refused}");
+    assert!(refused.starts_with("Fout:") && refused.contains("run_shell"), "{refused}");
     let usage = s.get(&format!("/tasks/{}/usage", t["id"].as_str().unwrap())).await;
     assert_eq!((&usage[0]["requests"], &usage[0]["input"]), (&json!(4), &json!(4000)));
     assert!((usage[0]["cost"].as_f64().unwrap() - 0.008).abs() < 1e-9);
@@ -540,7 +540,7 @@ async fn assisted_mode_waits_for_approval() {
     assert_eq!(s.wait(&t).await["status"], "completed");
     assert!(s.get(&format!("/projects/{id}")).await["duration"].as_f64().unwrap() < 10.0);
     let log = seen.lock().unwrap().clone();
-    assert!(log[1].to_string().contains("not approved a plan"));
+    assert!(log[1].to_string().contains("nog geen plan goedgekeurd"));
     assert!(log[2].to_string().contains("Iets rustiger"));
 }
 
@@ -593,7 +593,7 @@ async fn privacy_settings_are_enforced() {
     let t = s.ok("POST", "/ai/tasks", json!({"project_id": id, "prompt": "x"})).await;
     let done = s.wait(&t).await;
     assert_eq!(done["status"], "failed");
-    assert!(done["error"].as_str().unwrap().contains("only allow local"), "{done}");
+    assert!(done["error"].as_str().unwrap().contains("alleen een lokaal"), "{done}");
     // Moving a provider to another address must not take the key along.
     let moved = s
         .call(

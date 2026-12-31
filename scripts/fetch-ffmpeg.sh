@@ -18,7 +18,8 @@ gh release download latest --repo "$repo" --pattern "$name" --pattern checksums.
 (cd "$work" && grep -F "$name" checksums.sha256 | tr -d '\r' | sha256sum -c -)
 mkdir -p "$work/x" "$out"
 case "$name" in
-  *.zip) unzip -q "$work/$name" -d "$work/x" ;;
+  # Windows runners have no unzip.
+  *.zip) python -m zipfile -e "$work/$name" "$work/x" ;;
   *) tar xJf "$work/$name" -C "$work/x" ;;
 esac
 root="$(ls -d "$work"/x/*/)"

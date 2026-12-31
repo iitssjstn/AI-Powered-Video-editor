@@ -66,7 +66,7 @@ impl Capabilities {
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default()
         };
-        let version = text(&["-version"]).lines().next().unwrap_or("ffmpeg not found").to_string();
+        let version = text(&["-version"]).lines().next().unwrap_or("FFmpeg niet gevonden").to_string();
         let listed = text(&["-hide_banner", "-encoders"]);
         let encoders = CANDIDATES
             .par_iter()

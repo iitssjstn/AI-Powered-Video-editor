@@ -52,12 +52,12 @@ async fn list(State(app): State<App>, a: Auth) -> Result<Json<Vec<Webhook>>> {
 }
 
 async fn add(State(app): State<App>, a: Auth, Json(w): Json<NewWebhook>) -> Result<Json<CreatedWebhook>> {
-    let u = reqwest::Url::parse(&w.url).map_err(|_| bad("enter a complete URL"))?;
+    let u = reqwest::Url::parse(&w.url).map_err(|_| bad("vul een volledig adres in"))?;
     if !["http", "https"].contains(&u.scheme()) {
-        return Err(bad("the URL must start with http:// or https://"));
+        return Err(bad("het adres moet met http:// of https:// beginnen"));
     }
     if w.events.iter().any(|e| !EVENTS.contains(&e.as_str())) {
-        return Err(bad(format!("events must be one of {EVENTS:?}")));
+        return Err(bad(format!("kies gebeurtenissen uit {EVENTS:?}")));
     }
     let (id, secret) = (new_id(), crypto::random_token("whsec_"));
     sqlx::query(
@@ -176,12 +176,12 @@ async fn send(
     let host = u.host_str().unwrap_or_default().trim_matches(['[', ']']).to_string();
     let addresses: Vec<_> =
         tokio::net::lookup_host((host.as_str(), u.port_or_known_default().unwrap_or(443))).await?.collect();
-    anyhow::ensure!(!addresses.is_empty(), "the host was not found");
+    anyhow::ensure!(!addresses.is_empty(), "het adres is niet gevonden");
     if !app.cfg.allow_private_webhooks {
         // Prevents users from making the server call internal services.
         anyhow::ensure!(
             !addresses.iter().any(|a| is_private(a.ip())),
-            "webhooks to private addresses are not allowed"
+            "webhooks naar interne adressen zijn niet toegestaan"
         );
     }
     // Pinned to the checked addresses, so DNS cannot change between check and use.

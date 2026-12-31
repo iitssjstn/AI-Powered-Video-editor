@@ -73,7 +73,7 @@ async fn sprite(_: Auth, Json(r): Json<SpriteRequest>) -> Result<Response> {
         && (0.0..=60.0).contains(&r.style.outline_width)
         && (0.05..=1.0).contains(&r.style.max_width);
     if !ok {
-        return Err(crate::error::bad("invalid text settings"));
+        return Err(crate::error::bad("ongeldige tekstinstellingen"));
     }
     let png = tokio::task::spawn_blocking(move || {
         cutline_media::text::render(
@@ -153,7 +153,7 @@ async fn audit(
 async fn web(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") {
-        return crate::error::missing("endpoint").into_response();
+        return crate::error::missing("adres").into_response();
     }
     let (name, file) = match Web::get(path) {
         Some(f) if !path.is_empty() => (path, f),
@@ -162,7 +162,7 @@ async fn web(uri: Uri) -> Response {
             None => {
                 return (
                     StatusCode::NOT_FOUND,
-                    "the interface has not been built; run npm run build in frontend/",
+                    "de interface is nog niet gebouwd; voer npm run build uit in frontend/",
                 )
                     .into_response()
             }

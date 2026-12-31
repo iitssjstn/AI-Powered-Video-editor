@@ -124,6 +124,6 @@ pub fn still_at(tools: &Tools, src: &Source, time: f64, max: u32) -> Result<Vec<
     ]);
     let mut out = vec![];
     tools.stream(c, 1 << 16, &Ctl::default(), |b| out.extend_from_slice(b))?;
-    anyhow::ensure!(!out.is_empty(), "no picture at {time:.2}s");
+    anyhow::ensure!(!out.is_empty(), "geen beeld op {time:.2} s");
     Ok(out)
 }

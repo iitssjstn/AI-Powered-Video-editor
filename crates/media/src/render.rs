@@ -118,26 +118,26 @@ impl ExportSettings {
         if self.container == Container::Webm
             && matches!(self.video_codec, VideoCodec::H264 | VideoCodec::H265)
         {
-            bail!("WebM supports only VP9 and AV1 video");
+            bail!("WebM ondersteunt alleen VP9 en AV1");
         }
         if self.container == Container::Mov && self.video_codec == VideoCodec::Vp9 {
-            bail!("MOV does not support VP9 video");
+            bail!("MOV ondersteunt geen VP9");
         }
         if self.resolution.is_some_and(|r| !(144..=4320).contains(&r)) {
-            bail!("resolution must be between 144 and 4320");
+            bail!("de resolutie moet tussen 144 en 4320 liggen");
         }
         if self.video_bitrate_kbps.is_some_and(|b| !(100..=400_000).contains(&b)) {
-            bail!("video bitrate must be between 100 and 400000 kbps");
+            bail!("de videobitrate moet tussen 100 en 400000 kbit/s liggen");
         }
         if !(32..=512).contains(&self.audio_bitrate_kbps) {
-            bail!("audio bitrate must be between 32 and 512 kbps");
+            bail!("de audiobitrate moet tussen 32 en 512 kbit/s liggen");
         }
         if self.loudness_lufs.is_some_and(|l| !(-40.0..=-5.0).contains(&l)) {
-            bail!("loudness must be between -40 and -5 LUFS");
+            bail!("het volume moet tussen -40 en -5 LUFS liggen");
         }
         if let (Some(n), Some(d)) = (self.fps_num, self.fps_den.or(Some(1))) {
             if n == 0 || d == 0 || !(1.0..=240.0).contains(&(n as f64 / d as f64)) {
-                bail!("frame rate must be between 1 and 240");
+                bail!("de beeldsnelheid moet tussen 1 en 240 liggen");
             }
         }
         Ok(())
@@ -241,7 +241,7 @@ pub fn render(req: &RenderRequest, ctl: &Ctl) -> Result<RenderReport> {
     let start = s.start.unwrap_or(0.0).max(0.0);
     let end = s.end.unwrap_or(f64::MAX).min(tl.duration());
     if end - start < 1e-3 {
-        bail!("there is nothing to render in this range");
+        bail!("in dit bereik valt niets te exporteren");
     }
     if s.subtitles != SubtitleMode::Burn {
         for t in tl.tracks.iter_mut().filter(|t| t.kind == TrackKind::Subtitle) {
@@ -293,14 +293,17 @@ pub fn render(req: &RenderRequest, ctl: &Ctl) -> Result<RenderReport> {
         let encoder = req
             .caps
             .pick(s.video_codec, s.hardware)
-            .ok_or_else(|| anyhow!("no working encoder for {:?} on this system", s.video_codec))?;
+            .ok_or_else(|| anyhow!("op dit systeem werkt geen encoder voor {:?}", s.video_codec))?;
         let mut used = encoder;
         let mut result = video_chunks(req, &tl, encoder, (w, h), (start, end), &ctl.part(0.08, 0.97));
         if let Err(e) = &result {
             // GPUs run out of sessions or reject a resolution; the CPU encoder always works.
             if encoder.hardware != "cpu" && !e.is::<Cancelled>() {
                 tracing::warn!("{} failed, using software encoding: {e:#}", encoder.name);
-                used = req.caps.pick(s.video_codec, false).context("no software encoder available")?;
+                used = req
+                    .caps
+                    .pick(s.video_codec, false)
+                    .context("er is geen encoder voor de processor beschikbaar")?;
                 result = video_chunks(req, &tl, used, (w, h), (start, end), &ctl.part(0.08, 0.97));
             }
         }
@@ -437,9 +440,9 @@ fn encode_chunk(
     });
     let mut result = Ok(());
     for n in from..to {
-        result = tick()
-            .and_then(|_| renderer.frame(n))
-            .and_then(|f| tx.send(f.data).map_err(|_| anyhow!("the encoder stopped: {}", enc.stderr_tail())));
+        result = tick().and_then(|_| renderer.frame(n)).and_then(|f| {
+            tx.send(f.data).map_err(|_| anyhow!("de encoder is gestopt: {}", enc.stderr_tail()))
+        });
         if result.is_err() {
             break;
         }

@@ -106,7 +106,7 @@ async fn revision(app: &App, project: &str, id: i64) -> Result<(Timeline, Option
             .bind(project)
             .fetch_optional(&app.db)
             .await?;
-    let (t, p) = r.ok_or_else(|| missing("revision"))?;
+    let (t, p) = r.ok_or_else(|| missing("versie"))?;
     Ok((t.0, p))
 }
 
@@ -145,7 +145,7 @@ pub async fn catalog(app: &App, project: &str) -> Result<Catalog> {
 pub async fn create(app: &App, user: &str, n: NewProject) -> Result<Project> {
     let name = n.name.trim();
     if name.is_empty() || name.chars().count() > 200 {
-        return Err(bad("the name must have 1 to 200 characters"));
+        return Err(bad("de naam moet 1 tot 200 tekens lang zijn"));
     }
     let t = Timeline::new(
         n.width.unwrap_or(1920),
@@ -202,10 +202,10 @@ pub async fn edit(app: &App, user: &str, id: &str, actor: Actor, req: EditReques
     let _guard = app.edit_lock.lock().await;
     let r = row(app, user, id).await?;
     if req.base_revision.is_some_and(|b| b != r.revision) {
-        return Err(conflict("the project has changed in the meantime; load the latest version"));
+        return Err(conflict("het project is intussen gewijzigd; laad de laatste versie"));
     }
     if req.commands.is_empty() {
-        return Err(bad("no commands given"));
+        return Err(bad("er zijn geen wijzigingen opgegeven"));
     }
     let (timeline, _) = revision(app, id, r.revision).await?;
     let next = apply_all(&timeline, &req.commands, &catalog(app, id).await?)?;
@@ -271,11 +271,11 @@ async fn step(app: &App, user: &str, id: &str, redo: bool) -> Result<Project> {
     let mut r = row(app, user, id).await?;
     let (_, parent) = revision(app, id, r.revision).await?;
     let target = if redo {
-        r.redo.pop().ok_or_else(|| conflict("nothing to redo"))?
+        r.redo.pop().ok_or_else(|| conflict("er is niets om opnieuw uit te voeren"))?
     } else {
-        let p = parent.ok_or_else(|| conflict("nothing to undo"))?;
+        let p = parent.ok_or_else(|| conflict("er is niets om ongedaan te maken"))?;
         if !exists(app, parent).await? {
-            return Err(conflict("nothing to undo"));
+            return Err(conflict("er is niets om ongedaan te maken"));
         }
         r.redo.push(r.revision);
         p
@@ -319,7 +319,7 @@ async fn rename(
     check_owner(&app, &a.user_id, &id).await?;
     let name: String = p.name.trim().chars().take(200).collect();
     if name.is_empty() {
-        return Err(bad("enter a name"));
+        return Err(bad("vul een naam in"));
     }
     sqlx::query("UPDATE projects SET name = ? WHERE id = ?").bind(name).bind(&id).execute(&app.db).await?;
     Ok(Json(load(&app, &a.user_id, &id).await?))
@@ -333,7 +333,7 @@ async fn remove(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
     .fetch_one(&app.db)
     .await?;
     if active > 0 {
-        return Err(conflict("stop the running tasks of this project first"));
+        return Err(conflict("stop eerst de lopende taken van dit project"));
     }
     sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&app.db).await?;
     Ok(Json(json!({})))
@@ -442,7 +442,7 @@ async fn subtitles(
     let (body, mime) = match format.as_str() {
         "srt" => (captions::to_srt(&cues), "application/x-subrip"),
         "vtt" => (captions::to_vtt(&cues), "text/vtt"),
-        _ => return Err(bad("format must be srt or vtt")),
+        _ => return Err(bad("kies srt of vtt")),
     };
     let disposition = format!("attachment; filename=\"{}.{format}\"", media::safe_name(&p.name));
     Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, disposition)], body)
@@ -462,7 +462,7 @@ async fn import_subtitles(
 ) -> Result<Json<Project>> {
     let cues: Vec<Cue> = captions::parse_subtitles(&s.text);
     if cues.is_empty() {
-        return Err(bad("no subtitles found in this file"));
+        return Err(bad("in dit bestand staan geen ondertitels"));
     }
     let c = Command::AddCaptions { track_id: None, cues, style: None, y: None, replace: false };
     let e = EditRequest {

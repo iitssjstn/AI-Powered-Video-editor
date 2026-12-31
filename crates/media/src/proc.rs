@@ -48,7 +48,7 @@ pub struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cancelled")
+        f.write_str("geannuleerd")
     }
 }
 impl std::error::Error for Cancelled {}
@@ -89,7 +89,7 @@ impl Process {
             let _ = r.join();
         }
         if !status.success() {
-            return Err(anyhow!("ffmpeg failed ({status}): {}", self.stderr_tail()));
+            return Err(anyhow!("FFmpeg gaf een fout ({status}): {}", self.stderr_tail()));
         }
         Ok(())
     }
@@ -139,7 +139,7 @@ impl Tools {
     }
 
     pub fn spawn(&self, mut cmd: Command) -> Result<Process> {
-        let mut child = cmd.spawn().context("could not start ffmpeg")?;
+        let mut child = cmd.spawn().context("FFmpeg kon niet worden gestart")?;
         let stderr = Arc::new(Mutex::new(Vec::<String>::new()));
         let reader = child.stderr.take().map(|pipe| {
             let sink = stderr.clone();
@@ -207,7 +207,7 @@ impl Tools {
         let text = String::from_utf8_lossy(&out.stderr).into_owned();
         if !out.status.success() {
             let tail: Vec<&str> = text.lines().rev().take(4).collect();
-            bail!("ffmpeg failed: {}", tail.join(" | "));
+            bail!("FFmpeg gaf een fout: {}", tail.join(" | "));
         }
         Ok(text)
     }

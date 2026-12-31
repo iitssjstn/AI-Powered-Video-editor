@@ -153,18 +153,18 @@ impl Price {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AiError {
-    #[error("the provider could not be reached: {0}")]
+    #[error("de AI-provider is niet bereikbaar: {0}")]
     Network(String),
-    #[error("the provider rejected the API key")]
+    #[error("de AI-provider accepteert de API-key niet")]
     Auth,
-    #[error("rate limit or quota reached: {0}")]
+    #[error("de limiet of het tegoed bij de AI-provider is bereikt: {0}")]
     RateLimit(String),
-    #[error("the provider returned an error ({status}): {message}")]
+    #[error("de AI-provider gaf een fout ({status}): {message}")]
     Api { status: u16, message: String },
-    #[error("the model declined this request")]
+    #[error("het AI-model heeft deze opdracht geweigerd")]
     Refused,
-    #[error("the provider sent an unexpected reply: {0}")]
+    #[error("de AI-provider gaf een onverwacht antwoord: {0}")]
     Malformed(String),
-    #[error("cancelled")]
+    #[error("geannuleerd")]
     Cancelled,
 }

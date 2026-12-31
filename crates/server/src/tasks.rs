@@ -127,7 +127,7 @@ pub async fn load(app: &App, user: &str, id: &str) -> Result<Task> {
         .bind(user)
         .fetch_optional(&app.db)
         .await?
-        .ok_or_else(|| missing("task"))
+        .ok_or_else(|| missing("taak"))
 }
 
 pub async fn create(
@@ -203,7 +203,7 @@ pub async fn start_workers(app: &App) -> Result<()> {
             &id,
             Status::Failed,
             None,
-            Some("interrupted because the program was closed; finished edits are kept".into()),
+            Some("onderbroken doordat het programma werd afgesloten; wat al gedaan was, is bewaard".into()),
         )
         .await?;
     }
@@ -309,7 +309,7 @@ async fn run(app: &App, task: Task) {
             }
             finish(app, id, Status::Failed, None, Some(format!("{e:#}"))).await
         }
-        Err(e) => finish(app, id, Status::Failed, None, Some(format!("unexpected failure: {e}"))).await,
+        Err(e) => finish(app, id, Status::Failed, None, Some(format!("onverwachte fout: {e}"))).await,
     };
     if let Err(e) = stored {
         tracing::error!("task {id}: {e}");
@@ -352,7 +352,9 @@ async fn wait_ready(h: &Handle, id: &str) -> anyhow::Result<media::Media> {
         let m = media::by_id(&h.app, &h.task.user_id, id).await?;
         match m.status.as_str() {
             "ready" => return Ok(m),
-            "failed" => anyhow::bail!("'{}' could not be imported: {}", m.name, m.error.unwrap_or_default()),
+            "failed" => {
+                anyhow::bail!("'{}' kon niet worden geïmporteerd: {}", m.name, m.error.unwrap_or_default())
+            }
             _ => {
                 h.message(format!("Wachten op import van {}", m.name));
                 h.ctl.check()?;
@@ -379,7 +381,7 @@ pub async fn analyze_all(h: &Handle, r: &AnalyzeRequest) -> anyhow::Result<Value
             let status = match stage(&part, &m, *s, r).await {
                 Ok(s) => json!(s),
                 Err(e) if e.is::<Cancelled>() || h.cancelled() => return Err(e),
-                Err(e) => json!(format!("unavailable: {e:#}")),
+                Err(e) => json!(format!("niet beschikbaar: {e:#}")),
             };
             report.insert(json!(s).as_str().unwrap_or("").into(), status);
             n += 1.0;
@@ -435,7 +437,7 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
                 Some(e) => {
                     anyhow::ensure!(
                         e.local || e.privacy.audio,
-                        "sending audio to this provider is switched off in the privacy settings"
+                        "geluid naar deze provider sturen staat uit in de privacy-instellingen"
                     );
                     transcribe_remote(h, m, &e, &language).await?
                 }
@@ -510,7 +512,7 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
                 return Ok("cached");
             }
             let words = media::words(app, &m.id).await?;
-            anyhow::ensure!(!words.is_empty(), "there is no transcript for this file");
+            anyhow::ensure!(!words.is_empty(), "van dit bestand is geen transcript");
             h.message(format!("Sprekers onderscheiden: {}", m.name));
             let file = app.cfg.dir("tmp").join(format!("{}-words.json", new_id()));
             std::fs::write(&file, serde_json::to_vec(&words)?)?;
@@ -534,10 +536,10 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
             }
             let ai = settings::model(app, user, Purpose::VideoAnalysis, true)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("no AI model is configured for video analysis"))?;
+                .ok_or_else(|| anyhow::anyhow!("er is geen AI-model gekozen voor videoanalyse"))?;
             anyhow::ensure!(
                 ai.local || ai.privacy.frames,
-                "sending images to this provider is switched off in the privacy settings"
+                "beelden naar deze provider sturen staat uit in de privacy-instellingen"
             );
             if cached("descriptions", ai.client.model.clone()).await? {
                 return Ok("cached");
@@ -580,13 +582,13 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
         }
         Stage::Moments => {
             let words = media::words(app, &m.id).await?;
-            anyhow::ensure!(!words.is_empty(), "there is no transcript for this file");
+            anyhow::ensure!(!words.is_empty(), "van dit bestand is geen transcript");
             let ai = settings::model(app, user, Purpose::AudioAnalysis, true)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("no AI model is configured for audio analysis"))?;
+                .ok_or_else(|| anyhow::anyhow!("er is geen AI-model gekozen voor audioanalyse"))?;
             anyhow::ensure!(
                 ai.local || ai.privacy.transcripts,
-                "sending transcripts to this provider is switched off in the privacy settings"
+                "transcripts naar deze provider sturen staat uit in de privacy-instellingen"
             );
             if cached("moments", ai.client.model.clone()).await? {
                 return Ok("cached");
@@ -658,7 +660,7 @@ pub async fn ask_json(h: &Handle, ai: &settings::Model, mut messages: Vec<Messag
             messages.push(Message::user("That was not valid JSON. Reply again with only the JSON."));
         }
     }
-    anyhow::bail!("the model did not return usable data")
+    anyhow::bail!("het AI-model gaf geen bruikbaar antwoord")
 }
 
 async fn transcribe_remote(
@@ -741,7 +743,7 @@ pub async fn start_render(app: &App, user: &str, project: &str, s: ExportSetting
     s.validate().map_err(|e| bad(e.to_string()))?;
     let p = projects::load(app, user, project).await?;
     if p.duration <= 0.0 {
-        return Err(bad("the timeline is empty"));
+        return Err(bad("de tijdlijn is leeg"));
     }
     // The export shows the project as it is now, even when editing continues.
     let state = json!({"timeline": p.timeline});
@@ -780,7 +782,8 @@ fn render_dir(app: &App, id: &str) -> PathBuf {
 
 async fn export(h: &Handle) -> anyhow::Result<Done> {
     let settings: ExportSettings = serde_json::from_value(h.task.params["settings"].clone())?;
-    let state = h.task.state.as_ref().ok_or_else(|| anyhow::anyhow!("render state is missing"))?;
+    let state =
+        h.task.state.as_ref().ok_or_else(|| anyhow::anyhow!("de gegevens van deze export ontbreken"))?;
     let timeline: Timeline = serde_json::from_value(state["timeline"].clone())?;
     let project = h.task.project_id.clone().unwrap_or_default();
     h.message("Audio voorbereiden");
@@ -861,14 +864,14 @@ async fn cancel(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
         (Status::Queued | Status::WaitingApproval, _) => {
             finish(&app, &id, Status::Cancelled, None, None).await?
         }
-        _ => return Err(conflict("this task is not active")),
+        _ => return Err(conflict("deze taak is niet actief")),
     }
     Ok(Json(load(&app, &a.user_id, &id).await?))
 }
 async fn resume(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result<Json<Task>> {
     let t = load(&app, &a.user_id, &id).await?;
     if !matches!(t.status, Status::Cancelled | Status::Failed) || matches!(t.kind, Kind::Ai | Kind::Tool) {
-        return Err(conflict("only stopped imports, analyses and exports can be resumed"));
+        return Err(conflict("alleen gestopte imports, analyses en exports kunnen verder gaan"));
     }
     requeue(&app, &id, None).await?;
     Ok(Json(load(&app, &a.user_id, &id).await?))
@@ -879,8 +882,11 @@ async fn download(State(app): State<App>, a: Auth, Path(id): Path<String>, req: 
 }
 /// Saves an export through the system's dialog. Desktop app only.
 async fn save(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Result<Json<Value>> {
-    let d =
-        app.desktop.clone().filter(|_| !a.via_key).ok_or_else(|| bad("only available in the desktop app"))?;
+    let d = app
+        .desktop
+        .clone()
+        .filter(|_| !a.via_key)
+        .ok_or_else(|| bad("dit kan alleen in het geïnstalleerde programma"))?;
     let (path, name) = output(&app, &load(&app, &a.user_id, &id).await?)?;
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
         match d.save_file(&name) {

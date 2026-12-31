@@ -191,7 +191,7 @@ pub fn apply_all(tl: &Timeline, commands: &[Command], media: &Catalog) -> Result
     let mut next = tl.clone();
     for (i, command) in commands.iter().enumerate() {
         apply(&mut next, command, media)
-            .map_err(|e| EditError::Invalid(format!("command {}: {e}", i + 1)))?;
+            .map_err(|e| EditError::Invalid(format!("opdracht {}: {e}", i + 1)))?;
         normalize(&mut next);
     }
     validate(&next, media)?;
@@ -360,14 +360,14 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
         }
         Command::AddMedia { track_id, media_id, start, source_in, source_out, mode, id } => {
             let info =
-                media.get(&media_id).ok_or_else(|| EditError::NotFound("media", media_id.to_string()))?;
+                media.get(&media_id).ok_or_else(|| EditError::NotFound("bestand", media_id.to_string()))?;
             let out = match (source_out, info.kind) {
                 (Some(o), _) => o,
                 (None, MediaKind::Image) => source_in + 5.0,
                 (None, _) => info.duration,
             };
             if out <= source_in {
-                return invalid("source_out must be after source_in");
+                return invalid("het eindpunt moet na het beginpunt van de bron liggen");
             }
             // Round down so the clip never asks for frames past the end of the source.
             let frames = ((out - source_in) * settings.fps() + 1e-3).floor().max(1.0) as i64;
@@ -409,11 +409,11 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             let start = settings.snap(start.unwrap_or(old.start));
             let end = settings.snap(end.unwrap_or(old.end()));
             if end - start < half_frame {
-                return invalid("trim would leave nothing of the clip");
+                return invalid("zo blijft er niets van de clip over");
             }
             let mut new = old.slice(start - old.start, end - old.start);
             if matches!(new.content, Content::Media { source_in, .. } if source_in < -1e-6) {
-                return invalid("trim goes before the start of the source");
+                return invalid("de bron begint later dan dit punt");
             }
             if let Content::Media { source_in, .. } = &mut new.content {
                 *source_in = source_in.max(0.0);
@@ -443,12 +443,12 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 }
             }
             if cut == 0 {
-                return invalid(format!("no clip to split at {time:.2}s"));
+                return invalid(format!("op {time:.2} s ligt geen clip om te splitsen"));
             }
         }
         Command::MergeClips { clip_ids } => {
             if clip_ids.len() < 2 {
-                return invalid("select at least two clips to merge");
+                return invalid("selecteer minstens twee clips om samen te voegen");
             }
             let mut found = vec![];
             for id in &clip_ids {
@@ -457,7 +457,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             found.sort();
             let ti = found[0].0;
             if found.windows(2).any(|w| w[1].0 != ti || w[1].1 != w[0].1 + 1) {
-                return invalid("clips must be neighbours on one track");
+                return invalid("de clips moeten naast elkaar op dezelfde track liggen");
             }
             let clips = &mut tl.tracks[ti].clips;
             let first = found[0].1;
@@ -472,7 +472,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                     _ => false,
                 };
                 if !continues || (a.end() - b.start).abs() > half_frame {
-                    return invalid("clips are not continuous parts of the same source");
+                    return invalid("deze clips zijn geen aansluitende delen van hetzelfde bestand");
                 }
                 let offset = a.duration;
                 a.duration += b.duration;
@@ -491,13 +491,13 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
         }
         Command::SetSpeed { clip_id, speed, ripple } => {
             if !(0.1..=16.0).contains(&speed) {
-                return invalid("speed must be between 0.1 and 16");
+                return invalid("de snelheid moet tussen 0,1 en 16 liggen");
             }
             let (t, c) = locate(tl, &clip_id)?;
             let track = &mut tl.tracks[t];
             let mut clip = track.clips[c].clone();
             let Content::Media { speed: s, .. } = &mut clip.content else {
-                return invalid("only media clips have a speed");
+                return invalid("alleen video- en audioclips hebben een snelheid");
             };
             let ratio = *s / speed;
             *s = speed;
@@ -532,7 +532,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                         }
                         ("style", Content::Text { style, .. }) => merge(style, key, value)?,
                         ("solid_color", Content::Solid { color }) => merge(color, key, value)?,
-                        _ => return invalid(format!("'{key}' cannot be changed on this clip")),
+                        _ => return invalid(format!("'{key}' kan bij deze clip niet worden gewijzigd")),
                     }
                 }
             }
@@ -556,7 +556,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             let clip = &mut tl.tracks[t].clips[c];
             let audible = clip.media_id().and_then(|m| media.get(&m)).is_some_and(|m| m.has_audio);
             if !audible || clip.audio.muted {
-                return invalid("clip has no sound to detach");
+                return invalid("deze clip heeft geen geluid om los te koppelen");
             }
             let mut sound = Clip::new(clip.content.clone(), clip.start, clip.duration);
             sound.id = derived_id("c", &format!("{}/audio", clip.id));
@@ -631,7 +631,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             s.fps_num = fps_num.unwrap_or(s.fps_num);
             s.fps_den = fps_den.unwrap_or(s.fps_den);
             if s.fps_num == 0 || s.fps_den == 0 {
-                return invalid("invalid frame rate");
+                return invalid("ongeldige beeldsnelheid");
             }
             if let Some(b) = background {
                 s.background = b;
@@ -651,7 +651,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             };
             let track = track_mut(tl, &id)?;
             if track.kind != TrackKind::Subtitle {
-                return invalid("captions belong on a subtitle track");
+                return invalid("ondertitels horen op een ondertiteltrack");
             }
             if replace {
                 track.clips.clear();
@@ -688,7 +688,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
         }
         Command::ReplaceTimeline { timeline } => {
             if timeline.settings.fps_num == 0 || timeline.settings.fps_den == 0 {
-                return invalid("invalid frame rate");
+                return invalid("ongeldige beeldsnelheid");
             }
             *tl = *timeline;
         }

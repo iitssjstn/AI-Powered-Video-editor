@@ -112,7 +112,7 @@ pub async fn by_id(app: &App, user: &str, id: &str) -> Result<Media> {
         .bind(user)
         .fetch_optional(&app.db)
         .await?
-        .ok_or_else(|| missing("media"))
+        .ok_or_else(|| missing("bestand"))
 }
 
 pub async fn of_project(app: &App, project: &str) -> Result<Vec<Media>> {
@@ -257,7 +257,7 @@ async fn upload(
         projects::check_owner(&app, &a.user_id, p).await?;
     }
     let invalid =
-        |e: axum::extract::multipart::MultipartError| bad(format!("upload failed: {}", e.body_text()));
+        |e: axum::extract::multipart::MultipartError| bad(format!("uploaden is mislukt: {}", e.body_text()));
     let mut out = vec![];
     while let Some(mut field) = form.next_field().await.map_err(invalid)? {
         let Some(name) = field.file_name().map(String::from) else { continue };
@@ -278,7 +278,7 @@ async fn upload(
             if size > app.cfg.max_upload_bytes {
                 return Err(Error::Status(
                     axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                    "the file is too large".into(),
+                    "het bestand is te groot".into(),
                 ));
             }
             hash.update(&chunk);
@@ -306,7 +306,7 @@ async fn upload(
         out.push(m.view(&app).await?);
     }
     if out.is_empty() {
-        return Err(bad("the upload contains no file"));
+        return Err(bad("er is geen bestand meegestuurd"));
     }
     Ok(Json(out))
 }
@@ -332,11 +332,11 @@ pub async fn import_path(app: &App, user: &str, path: &str, project: Option<&str
                 }
             })
         }
-        _ => return Err(bad("importing by path is not enabled on this server")),
+        _ => return Err(bad("bestanden openen via een pad staat uit op deze server")),
     }
-    .map_err(|_| missing("file"))?;
+    .map_err(|_| missing("bestand"))?;
     if !full.is_file() {
-        return Err(missing("file"));
+        return Err(missing("bestand"));
     }
     if let Some(p) = project {
         projects::check_owner(app, user, p).await?;
@@ -420,8 +420,11 @@ pub struct PickRequest {
 
 /// Opens the system's file dialog. Desktop app only.
 async fn pick(State(app): State<App>, a: Auth, Json(r): Json<PickRequest>) -> Result<Json<Vec<MediaView>>> {
-    let d =
-        app.desktop.clone().filter(|_| !a.via_key).ok_or_else(|| bad("only available in the desktop app"))?;
+    let d = app
+        .desktop
+        .clone()
+        .filter(|_| !a.via_key)
+        .ok_or_else(|| bad("dit kan alleen in het geïnstalleerde programma"))?;
     let files = tokio::task::spawn_blocking(move || d.pick_files()).await.map_err(anyhow::Error::from)?;
     let mut out = vec![];
     for f in files {
@@ -482,7 +485,7 @@ pub fn prepare(
 /// Cleaned-up copy of a source's sound; made on first use, then cached.
 pub async fn processed_audio(app: &App, m: &Media, p: &AudioProcessing) -> Result<PathBuf> {
     if !m.probe.info.has_audio {
-        return Err(bad("this file has no sound"));
+        return Err(bad("dit bestand heeft geen geluid"));
     }
     let path = m.derived(app, &format!("audio-{}.flac", audio::processing_key(p)));
     if path.exists() {
@@ -551,7 +554,7 @@ async fn project_remove(
 ) -> Result<Json<Value>> {
     let p = projects::load(&app, &a.user_id, &id).await?;
     if p.timeline.media_ids().iter().any(|m| m.to_string() == media) {
-        return Err(crate::error::conflict("this file is still used on the timeline"));
+        return Err(crate::error::conflict("dit bestand wordt nog op de tijdlijn gebruikt"));
     }
     sqlx::query("DELETE FROM project_media WHERE project_id = ? AND media_id = ?")
         .bind(id)
@@ -570,7 +573,7 @@ async fn remove(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
         .fetch_one(&app.db)
         .await?;
     if used > 0 {
-        return Err(crate::error::conflict("this file is still part of a project"));
+        return Err(crate::error::conflict("dit bestand hoort nog bij een project"));
     }
     sqlx::query("DELETE FROM media WHERE id = ?").bind(&id).execute(&app.db).await?;
     std::fs::remove_dir_all(app.cfg.dir("derived").join(&m.id)).ok();
@@ -583,7 +586,7 @@ async fn remove(State(app): State<App>, a: Auth, Path(id): Path<String>) -> Resu
 
 pub async fn serve(path: PathBuf, req: Request, download: Option<String>) -> Result<Response> {
     if !path.exists() {
-        return Err(missing("file"));
+        return Err(missing("bestand"));
     }
     let r = tower_http::services::ServeFile::new(path)
         .oneshot(req)
@@ -613,7 +616,7 @@ async fn file(
         "filmstrip" => serve(m.derived(&app, "filmstrip.jpg"), req, None).await,
         "waveform" => serve(m.derived(&app, "waveform.bin"), req, None).await,
         "original" => serve(m.source(&app).path, req, Some(m.name.clone())).await,
-        _ => Err(missing("file")),
+        _ => Err(missing("bestand")),
     }
 }
 
@@ -655,7 +658,7 @@ async fn put_transcript(
 ) -> Result<Json<Value>> {
     by_id(&app, &a.user_id, &id).await?;
     if t.words.iter().any(|w| !w.start.is_finite() || !w.end.is_finite() || w.end < w.start) {
-        return Err(bad("word times are invalid"));
+        return Err(bad("de tijden van de woorden kloppen niet"));
     }
     t.words.sort_by(|a, b| a.start.total_cmp(&b.start));
     save_analysis(&app, &id, "transcript", "manual", &t).await?;
@@ -696,13 +699,13 @@ pub struct AnalyzeRequest {
 
 async fn analyze_media(State(app): State<App>, a: Auth, Json(r): Json<AnalyzeRequest>) -> Result<Json<Task>> {
     if r.media_ids.is_empty() || r.media_ids.len() > 200 {
-        return Err(bad("give 1 to 200 media ids"));
+        return Err(bad("geef 1 tot 200 bestanden op"));
     }
     if r.language
         .as_ref()
         .is_some_and(|l| l.len() > 5 || !l.chars().all(|c| c.is_ascii_alphabetic() || c == '-'))
     {
-        return Err(bad("invalid language code"));
+        return Err(bad("ongeldige taalcode"));
     }
     for m in &r.media_ids {
         by_id(&app, &a.user_id, m).await?;

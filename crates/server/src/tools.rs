@@ -418,14 +418,14 @@ impl Toolbox for Ctx {
             if let crate::error::Error::Internal(e) = &e {
                 tracing::warn!("tool {name}: {e:#}");
             }
-            ToolOutput { text: format!("Error: {e}"), is_error: true, ..Default::default() }
+            ToolOutput { text: format!("Fout: {e}"), is_error: true, ..Default::default() }
         })
     }
 }
 
 fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
     let v = if v.is_null() { json!({}) } else { v };
-    serde_json::from_value(v).map_err(|e| bad(format!("invalid input: {e}")))
+    serde_json::from_value(v).map_err(|e| bad(format!("ongeldige invoer: {e}")))
 }
 
 impl Ctx {
@@ -456,10 +456,10 @@ impl Ctx {
         if name == "propose_plan" && self.mode == Some(Mode::Assisted) {
             let p: Plan = parse(input)?;
             if self.approved {
-                return Err(bad("the plan is already approved; carry it out"));
+                return Err(bad("het plan is al goedgekeurd; voer het uit"));
             }
             if p.steps.is_empty() {
-                return Err(bad("the plan needs at least one step"));
+                return Err(bad("het plan heeft minstens één stap nodig"));
             }
             *self.plan.lock().unwrap() = Some(p);
             return Ok(ToolOutput {
@@ -469,9 +469,9 @@ impl Ctx {
             });
         }
         let spec =
-            SPECS.iter().find(|s| s.name == name).ok_or_else(|| bad(format!("unknown tool '{name}'")))?;
+            SPECS.iter().find(|s| s.name == name).ok_or_else(|| bad(format!("onbekende tool '{name}'")))?;
         if spec.edits && !self.approved {
-            return Err(bad("the user has not approved a plan yet; call propose_plan first"));
+            return Err(bad("de gebruiker heeft nog geen plan goedgekeurd; roep eerst propose_plan aan"));
         }
         match name {
             "list_media" => self.list_media().await,
@@ -492,8 +492,9 @@ impl Ctx {
                 let i: EditIn = parse(input)?;
                 let mut commands = vec![];
                 for (n, c) in i.commands.into_iter().enumerate() {
-                    commands
-                        .push(serde_json::from_value(c).map_err(|e| bad(format!("command {}: {e}", n + 1)))?);
+                    commands.push(
+                        serde_json::from_value(c).map_err(|e| bad(format!("opdracht {}: {e}", n + 1)))?,
+                    );
                 }
                 self.apply(&i.label, commands).await
             }
@@ -512,9 +513,9 @@ impl Ctx {
                 let i: ExportIn = parse(input)?;
                 let t = tasks::start_render(self.app(), self.user(), &self.project, i.settings).await?;
                 self.exports.lock().unwrap().push(t.id);
-                say("The export has started and appears in the export list when it is ready.")
+                say("De export is gestart en verschijnt in de lijst met exports zodra hij klaar is.")
             }
-            _ => Err(bad("unknown tool")),
+            _ => Err(bad("onbekende tool")),
         }
     }
 
@@ -539,7 +540,7 @@ impl Ctx {
         let tl = self.timeline().await?;
         let clips = tl.clips().count();
         say(format!(
-            "Done: {label}. The timeline is now {} s with {clips} clips (was {} s).",
+            "{label}. De tijdlijn is nu {} s lang met {clips} clips (was {} s).",
             t(tl.duration()),
             t(before)
         ))
@@ -553,7 +554,7 @@ impl Ctx {
             .await?
             .into_iter()
             .find(|m| m.id == id)
-            .ok_or_else(|| bad(format!("media '{id}' is not in this project")))
+            .ok_or_else(|| bad(format!("bestand '{id}' hoort niet bij dit project")))
     }
     async fn analysis<T: DeserializeOwned>(&self, id: &str, kind: &str) -> Result<Option<T>> {
         media::analysis(self.app(), id, kind).await
@@ -602,7 +603,7 @@ impl Ctx {
         let all: Vec<String> = self.media().await?.into_iter().map(|m| m.id).collect();
         let ids = i.media_ids.unwrap_or_else(|| all.clone());
         if let Some(x) = ids.iter().find(|x| !all.contains(x)) {
-            return Err(bad(format!("media '{x}' is not in this project")));
+            return Err(bad(format!("bestand '{x}' hoort niet bij dit project")));
         }
         let stages = i
             .stages
@@ -718,7 +719,7 @@ impl Ctx {
         if self.text_allowed {
             Ok(())
         } else {
-            Err(bad("the user does not allow sending transcripts to this AI provider"))
+            Err(bad("de gebruiker staat niet toe dat transcripts naar deze AI-provider gaan"))
         }
     }
 
@@ -750,7 +751,7 @@ impl Ctx {
         let q = clean(&i.query);
         let q: Vec<&str> = q.split_whitespace().collect();
         if q.is_empty() {
-            return Err(bad("enter words to search for"));
+            return Err(bad("geef woorden op om te zoeken"));
         }
         let mut out = vec![];
         for m in self.media().await? {
@@ -807,7 +808,9 @@ impl Ctx {
                 settings::model(self.app(), self.user(), Purpose::ImageRecognition, false).await?
             {
                 if !(ai.local || ai.privacy.frames) {
-                    return Err(bad("the user does not allow sending images to the image model's provider"));
+                    return Err(bad(
+                        "de gebruiker staat niet toe dat beelden naar de provider van het beeldmodel gaan",
+                    ));
                 }
                 let mut parts = vec![Part::Text { text: format!("Describe each of these video frames (times: {list}) in one or two sentences: people, action, framing, text on screen and visible problems.") }];
                 parts.extend(images.into_iter().map(|data| Part::Image { data }));
@@ -822,7 +825,7 @@ impl Ctx {
             }
         }
         if !self.frames_allowed {
-            return Err(bad("the user does not allow sending images to this AI provider"));
+            return Err(bad("de gebruiker staat niet toe dat beelden naar deze AI-provider gaan"));
         }
         Ok(ToolOutput { text: format!("Frames at {list}"), images, ..Default::default() })
     }
@@ -830,7 +833,7 @@ impl Ctx {
     async fn view_source(&self, i: SourceFramesIn) -> Out {
         let m = self.medium(&i.media_id).await?;
         if i.times.is_empty() || i.times.len() > 8 {
-            return Err(bad("give 1 to 8 times"));
+            return Err(bad("geef 1 tot 8 tijdstippen op"));
         }
         let images = tasks::stills(&self.h, &m, i.times.clone(), 768).await?;
         self.show(images, &i.times).await
@@ -847,7 +850,7 @@ impl Ctx {
 
     async fn view_timeline(&self, i: TimelineFramesIn) -> Out {
         if i.times.is_empty() || i.times.len() > 8 {
-            return Err(bad("give 1 to 8 times"));
+            return Err(bad("geef 1 tot 8 tijdstippen op"));
         }
         let images = self.frames(&i.times, 480).await?.iter().map(jpeg).collect::<Result<_>>()?;
         self.show(images, &i.times).await
@@ -923,7 +926,7 @@ impl Ctx {
         tl.tracks
             .iter()
             .find(|t| t.kind == TrackKind::Video && !t.locked)
-            .ok_or_else(|| bad("there is no unlocked video track"))
+            .ok_or_else(|| bad("er is geen ontgrendelde videotrack"))
     }
 
     async fn segments(
@@ -935,7 +938,7 @@ impl Ctx {
         mut at: f64,
     ) -> Result<Vec<Command>> {
         if list.is_empty() || list.len() > 2000 {
-            return Err(bad("give 1 to 2000 segments"));
+            return Err(bad("geef 1 tot 2000 fragmenten op"));
         }
         let mut out = vec![];
         for (n, s) in list.iter().enumerate() {
@@ -943,7 +946,11 @@ impl Ctx {
             let i = &m.probe.info;
             let end = if i.kind == MediaKind::Image { s.end } else { s.end.min(i.duration) };
             if !(s.start >= 0.0 && end > s.start) {
-                return Err(bad(format!("segment {} is outside its source (0-{} s)", n + 1, t(i.duration))));
+                return Err(bad(format!(
+                    "fragment {} valt buiten het bestand (0-{} s)",
+                    n + 1,
+                    t(i.duration)
+                )));
             }
             let id = derived_id("c", &format!("{track}{n}{}{}{at}", s.media_id, s.start));
             // The same length calculation as the command itself, so clips stay adjacent.
@@ -987,7 +994,7 @@ impl Ctx {
 
     async fn remove_silences(&self, i: SilenceIn) -> Out {
         if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&i.padding) {
-            return Err(bad("min_seconds must be 0.1-60 and padding 0-5"));
+            return Err(bad("min_seconds moet 0,1 tot 60 zijn en padding 0 tot 5"));
         }
         let tl = self.timeline().await?;
         let catalog = projects::catalog(self.app(), &self.project).await?;
@@ -1049,7 +1056,7 @@ impl Ctx {
             }
         }
         if ranges.is_empty() {
-            return say("There are no pauses of this length on the timeline.");
+            return say("Er staan geen stiltes van deze lengte op de tijdlijn.");
         }
         let label = format!("{} stiltes verwijderd", ranges.len());
         self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
@@ -1075,7 +1082,9 @@ impl Ctx {
             }
         }
         if ranges.is_empty() {
-            return say("No repeated sentences found. This needs a transcript.");
+            return say(
+                "Geen herhaalde zinnen gevonden. Hiervoor is een transcript nodig: kies eerst Analyseren.",
+            );
         }
         let label = format!("{} herhalingen verwijderd", ranges.len());
         self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
@@ -1092,9 +1101,10 @@ impl Ctx {
             let key = id.to_string();
             if self.analysis::<Value>(&key, "transcript").await?.is_none() {
                 let r = self.ensure(vec![key.clone()], vec![Stage::Transcript]).await?;
-                if let Some(e) = r[&key]["transcript"].as_str().and_then(|s| s.strip_prefix("unavailable: "))
+                if let Some(e) =
+                    r[&key]["transcript"].as_str().and_then(|s| s.strip_prefix("niet beschikbaar: "))
                 {
-                    return Err(bad(format!("speech could not be transcribed: {e}")));
+                    return Err(bad(format!("de spraak kon niet worden uitgeschreven: {e}")));
                 }
             }
             out.insert(id, media::words(self.app(), &key).await?);
@@ -1124,12 +1134,12 @@ impl Ctx {
                 }
                 y = if vertical { 0.18 } else { 0.34 };
             }
-            _ => return Err(bad("style must be clean, bold or karaoke")),
+            _ => return Err(bad("de stijl moet clean, bold of karaoke zijn")),
         }
         let catalog = projects::catalog(self.app(), &self.project).await?;
         let cues = captions::captions_from_transcripts(tl, &catalog, &self.transcripts(tl).await?, &o);
         if cues.is_empty() {
-            return Err(bad("no speech was found on the timeline"));
+            return Err(bad("op de tijdlijn is geen spraak gevonden"));
         }
         let track_id =
             tl.tracks.iter().find(|t| t.kind == TrackKind::Subtitle && !t.locked).map(|t| t.id.clone());
@@ -1280,7 +1290,7 @@ impl Ctx {
             }
         };
         if ids.is_empty() {
-            return Err(bad("there are no clips with sound"));
+            return Err(bad("er zijn geen clips met geluid"));
         }
         let patch = json!({"audio": {"processing": {"denoise": i.denoise, "voice_enhance": i.voice_enhance, "normalize": i.normalize}}});
         self.apply(
@@ -1295,7 +1305,7 @@ impl Ctx {
 
     async fn duck(&self, i: DuckIn) -> Out {
         if !(1.0..=60.0).contains(&i.reduction_db) {
-            return Err(bad("reduction_db must be 1-60"));
+            return Err(bad("reduction_db moet 1 tot 60 zijn"));
         }
         let tl = self.timeline().await?;
         let catalog = projects::catalog(self.app(), &self.project).await?;
@@ -1303,7 +1313,7 @@ impl Ctx {
             .tracks
             .iter()
             .find(|t| t.id == i.track_id && t.kind == TrackKind::Audio)
-            .ok_or_else(|| bad("choose an audio track"))?;
+            .ok_or_else(|| bad("kies een audiotrack"))?;
         let own: Vec<&str> = music.clips.iter().map(|c| c.id.as_str()).collect();
         // Speech = everything in the other clips that is not silent.
         let mut speech: Vec<(f64, f64)> = vec![];
@@ -1361,14 +1371,14 @@ impl Ctx {
             });
         }
         if c.is_empty() || merged.is_empty() {
-            return Err(bad("there is no music or no speech to work with"));
+            return Err(bad("er is geen muziek of geen spraak om op af te stemmen"));
         }
         self.apply("Muziek zachter onder spraak", c).await
     }
 
     async fn zoom(&self, i: ZoomIn) -> Out {
         if !(0.05..=0.5).contains(&i.strength) {
-            return Err(bad("strength must be 0.05-0.5"));
+            return Err(bad("strength moet 0,05 tot 0,5 zijn"));
         }
         let tl = self.timeline().await?;
         self.detect_faces(&tl).await?;
@@ -1415,14 +1425,14 @@ impl Ctx {
             });
         }
         if c.is_empty() {
-            return Err(bad("this needs at least two clips on the main track"));
+            return Err(bad("hiervoor zijn minstens twee clips op de videotrack nodig"));
         }
         self.apply("Ingezoomd op afwisselende clips", c).await
     }
 
     async fn short(&self, i: ShortIn) -> Out {
         if self.draft.is_some() {
-            return Err(bad("separate videos can only be made in assisted or autopilot mode"));
+            return Err(bad("losse video's kunnen alleen met een plan of op de autopilot worden gemaakt"));
         }
         let base = self.timeline().await?;
         let mut tl = Timeline::new(
@@ -1444,14 +1454,14 @@ impl Ctx {
             match self.caption_commands(&tl, &i.captions).await {
                 Ok(c) => tl = apply_all(&tl, &c, &catalog)?,
                 // A short without speech is still a valid short.
-                Err(e) => note = format!(" Without captions: {e}."),
+                Err(e) => note = format!(" Zonder ondertiteling: {e}."),
             }
         }
         let seconds = tl.duration();
         let p =
             projects::create_from(self.app(), self.user(), &self.project, &i.title, tl, Actor::Ai).await?;
         self.created.lock().unwrap().push(json!({"id": p.id, "name": p.name, "duration": seconds}));
-        say(format!("Created project \"{}\" of {} s.{note}", p.name, t(seconds)))
+        say(format!("Project \"{}\" gemaakt van {} s.{note}", p.name, t(seconds)))
     }
 
     /// Best moments over all footage: (media id, highlight), best first.
@@ -1459,7 +1469,7 @@ impl Ctx {
         let media: Vec<Media> =
             self.media().await?.into_iter().filter(|m| m.probe.info.kind == MediaKind::Video).collect();
         if media.is_empty() {
-            return Err(bad("the project has no video"));
+            return Err(bad("het project heeft geen video"));
         }
         // The transcript improves the choice but is not required.
         self.ensure(media.iter().map(|m| m.id.clone()).collect(), vec![Stage::Visual, Stage::Transcript])
@@ -1475,7 +1485,7 @@ impl Ctx {
 
     async fn make_shorts(&self, i: MakeShortsIn) -> Out {
         if !(1..=20).contains(&i.count) || !(3.0..=180.0).contains(&i.seconds) {
-            return Err(bad("count must be 1-20 and seconds 3-180"));
+            return Err(bad("maak 1 tot 20 video's van 3 tot 180 seconden"));
         }
         let mut report = String::new();
         let name = projects::load(self.app(), self.user(), &self.project).await?.name;
@@ -1502,7 +1512,7 @@ impl Ctx {
 
     async fn auto_highlights(&self, i: AutoHighlightsIn) -> Out {
         if !(3.0..=36_000.0).contains(&i.target_seconds) || !(2.0..=600.0).contains(&i.moment_seconds) {
-            return Err(bad("target_seconds must be 3-36000 and moment_seconds 2-600"));
+            return Err(bad("target_seconds moet 3 tot 36000 zijn en moment_seconds 2 tot 600"));
         }
         let moment = i.moment_seconds.min(i.target_seconds);
         let count = (i.target_seconds / moment).round().max(1.0) as usize;
@@ -1529,14 +1539,14 @@ impl Ctx {
         let tl = self.timeline().await?;
         let total = tl.duration();
         if total <= 0.0 {
-            return say("The timeline is empty.");
+            return say("De tijdlijn is leeg.");
         }
         let half = 0.5 / tl.settings.fps();
-        let mut out = vec![format!("Length {} s.", t(total))];
+        let mut out = vec![format!("Lengte {} s.", t(total))];
         if let Some(want) = i.target_seconds.filter(|w| *w > 0.0) {
             let off = (total - want) / want * 100.0;
             if off.abs() > 10.0 {
-                out.push(format!("PROBLEM: length differs {off:.0}% from the wanted {} s.", t(want)));
+                out.push(format!("LET OP: de lengte wijkt {off:.0}% af van de gewenste {} s.", t(want)));
             }
         }
         // Moments where nothing is visible on any video track.
@@ -1549,16 +1559,16 @@ impl Ctx {
         let mut at = 0.0;
         for (a, b) in spans.iter().chain([&(total, total)]) {
             if a - at > half {
-                out.push(format!("PROBLEM: empty picture from {} to {}.", t(at), t(*a)));
+                out.push(format!("LET OP: geen beeld van {} tot {} s.", t(at), t(*a)));
             }
             at = at.max(*b);
         }
         for (_, c) in tl.clips().filter(|(t, c)| t.kind == TrackKind::Video && c.duration < 0.25).take(20) {
-            out.push(format!("PROBLEM: clip {} at {} lasts only {} s.", c.id, t(c.start), t(c.duration)));
+            out.push(format!("LET OP: clip {} op {} s duurt maar {} s.", c.id, t(c.start), t(c.duration)));
         }
         let cues = captions::timeline_cues(&tl);
         for c in cues.iter().filter(|c| c.text.chars().count() as f64 / (c.end - c.start) > 30.0).take(10) {
-            out.push(format!("PROBLEM: caption at {} goes by too fast to read.", t(c.start)));
+            out.push(format!("LET OP: de ondertitel op {} s is te snel om te lezen.", t(c.start)));
         }
         let n = 12.min((total / 0.5) as usize).max(1);
         let times: Vec<f64> = (0..n).map(|k| total * (k as f64 + 0.5) / n as f64).collect();
@@ -1573,7 +1583,7 @@ impl Ctx {
                 .sum::<f64>()
                 / (f.w * f.h) as f64;
             if luma < 6.0 {
-                out.push(format!("PROBLEM: the picture at {} is almost black.", t(*x)));
+                out.push(format!("LET OP: het beeld op {} s is bijna zwart.", t(*x)));
             }
         }
         if total <= 3600.0 {
@@ -1600,9 +1610,9 @@ impl Ctx {
                 })
                 .await?;
             out.push(if lufs <= -70.0 {
-                "PROBLEM: there is no sound.".into()
+                "LET OP: er is geen geluid.".into()
             } else {
-                format!("Loudness {lufs:.1} LUFS.")
+                format!("Volume {lufs:.1} LUFS.")
             });
         }
         // A second opinion from the quality-control model, when the user set one up.
@@ -1626,14 +1636,16 @@ impl Ctx {
                     Ok(r) => {
                         settings::record_usage(self.app(), self.user(), Some(&self.h.task.id), &ai, &r.usage)
                             .await;
-                        out.push(format!("Review: {}", r.text));
+                        out.push(format!("Beoordeling: {}", r.text));
                     }
-                    Err(e) => out.push(format!("The quality-control model could not be used: {e}")),
+                    Err(e) => {
+                        out.push(format!("Het model voor kwaliteitscontrole kon niet worden gebruikt: {e}"))
+                    }
                 }
             }
         }
-        if !out.iter().any(|l| l.starts_with("PROBLEM")) {
-            out.push("No technical problems found.".into());
+        if !out.iter().any(|l| l.starts_with("LET OP")) {
+            out.push("Geen technische problemen gevonden.".into());
         }
         say(out.join("\n"))
     }
@@ -1723,7 +1735,7 @@ pub async fn run_task(h: &Handle) -> anyhow::Result<Done> {
     let ctx = Ctx::new(h.clone(), h.task.project_id.clone().unwrap_or_default(), None);
     let out = ctx.call(&name, h.task.params["input"].clone()).await;
     if out.is_error {
-        anyhow::bail!("{}", out.text.trim_start_matches("Error: "));
+        anyhow::bail!("{}", out.text.trim_start_matches("Fout: "));
     }
     let created = ctx.created.lock().unwrap().clone();
     Ok(Done::Completed(

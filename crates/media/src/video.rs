@@ -100,7 +100,7 @@ impl Decoder {
                 }
             }
         }
-        self.current.as_deref().ok_or_else(|| anyhow!("no picture at this position in the source"))
+        self.current.as_deref().ok_or_else(|| anyhow!("op deze plek in de bron is geen beeld"))
     }
 }
 
@@ -177,7 +177,7 @@ impl<'a> FrameRenderer<'a> {
             match &clip.content {
                 Content::Media { media_id, speed, .. } => {
                     let src =
-                        self.sources.get(media_id).ok_or_else(|| anyhow!("media {media_id} is missing"))?;
+                        self.sources.get(media_id).ok_or_else(|| anyhow!("bestand {media_id} ontbreekt"))?;
                     let stale = self
                         .decoders
                         .get(&clip.id)
@@ -201,7 +201,10 @@ impl<'a> FrameRenderer<'a> {
                     let data = d
                         .frame(n)
                         .map_err(|e| {
-                            e.context(format!("decoding '{}' at {:.2}s", clip.name, layer.source_time))
+                            e.context(format!(
+                                "bij het lezen van '{}' op {:.2} s",
+                                clip.name, layer.source_time
+                            ))
                         })?
                         .to_vec();
                     draw(&mut canvas, &Sprite { w, h, data }, layer, flip, ratio);

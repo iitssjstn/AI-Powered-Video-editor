@@ -14,7 +14,7 @@ Stuur bij elke aanvraag `Authorization: Bearer <API-key>`. Een key heeft een of 
 Fouten hebben altijd deze vorm:
 
 ```json
-{ "error": { "status": 422, "message": "no clip to split at 500.00s" } }
+{ "error": { "status": 422, "message": "opdracht 1: op 500.00 s ligt geen clip om te splitsen" } }
 ```
 
 ## Een complete montage

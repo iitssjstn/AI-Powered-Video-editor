@@ -212,7 +212,7 @@ pub async fn run(h: &Handle) -> anyhow::Result<Done> {
 async fn work(h: &Handle, r: &AiRequest) -> anyhow::Result<Done> {
     let user = &h.task.user_id;
     let model = settings::model(&h.app, user, Purpose::Editing, false).await?.ok_or_else(|| {
-        anyhow::anyhow!("no AI model has been chosen yet; do this under Settings, AI models")
+        anyhow::anyhow!("er is nog geen AI-model gekozen; doe dat onder Instellingen, AI-modellen")
     })?;
     let mut ctx = Ctx::new(h.clone(), r.project_id.clone(), Some(r.mode));
     ctx.text_allowed = model.local || model.privacy.transcripts;
@@ -273,7 +273,7 @@ async fn create(State(app): State<App>, a: Auth, Json(r): Json<AiRequest>) -> Re
     projects::check_owner(&app, &a.user_id, &r.project_id).await?;
     let prompt = r.prompt.trim();
     if prompt.is_empty() || prompt.len() > 20_000 {
-        return Err(bad("the instruction must have 1 to 20000 characters"));
+        return Err(bad("de opdracht moet 1 tot 20000 tekens lang zijn"));
     }
     if let Some(p) = &r.profile_id {
         settings::profile(&app, &a.user_id, p).await?;
@@ -285,7 +285,7 @@ async fn create(State(app): State<App>, a: Auth, Json(r): Json<AiRequest>) -> Re
     .fetch_one(&app.db)
     .await?;
     if busy > 0 {
-        return Err(conflict("the AI is already working on this project"));
+        return Err(conflict("de AI is al met dit project bezig"));
     }
     let t = tasks::create(&app, &a.user_id, Some(&r.project_id), None, tasks::Kind::Ai, json!(r)).await?;
     say(&app, &a.user_id, &r.project_id, &t.id, "user", json!({"text": prompt, "mode": r.mode})).await?;
@@ -301,11 +301,11 @@ async fn decide(
     let t = tasks::load(&app, &a.user_id, &id).await?;
     let project = t.project_id.clone().unwrap_or_default();
     if t.status != Status::WaitingApproval || t.result.as_ref().is_none_or(|r| r["plan"].is_null()) {
-        return Err(conflict("this task is not waiting for approval of a plan"));
+        return Err(conflict("deze opdracht wacht niet op goedkeuring van een plan"));
     }
     let note = d.note.as_deref().map(str::trim).unwrap_or("");
     if !d.approve && note.is_empty() {
-        return Err(bad("say what should change, or cancel the task"));
+        return Err(bad("schrijf wat er anders moet, of stop de opdracht"));
     }
     let mut state = t.state.map_or(json!({}), |s| s.0);
     let mut messages: Vec<Message> = serde_json::from_value(state["messages"].take())?;
@@ -339,13 +339,13 @@ async fn apply(
         .as_ref()
         .filter(|_| t.status == Status::WaitingApproval)
         .and_then(|r| serde_json::from_value(r["suggestions"].clone()).ok())
-        .ok_or_else(|| conflict("this task has no open suggestions"))?;
+        .ok_or_else(|| conflict("deze opdracht heeft geen open voorstellen"))?;
     let mut chosen = r.suggestions;
     chosen.sort_unstable();
     chosen.dedup();
     let mut out = vec![];
     for index in chosen {
-        let s = list.get(index).ok_or_else(|| bad("unknown suggestion"))?;
+        let s = list.get(index).ok_or_else(|| bad("onbekend voorstel"))?;
         let e =
             EditRequest { commands: s.commands.clone(), base_revision: None, label: Some(s.label.clone()) };
         let r = projects::edit(&app, &a.user_id, &project, Actor::Ai, e).await;

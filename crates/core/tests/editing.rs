@@ -120,9 +120,9 @@ fn speed_keeps_source_range() {
 fn invalid_batches_change_nothing_and_explain_why() {
     let (tl, m) = setup();
     let cases: Vec<(Command, &str)> = vec![
-        (add("a", 0.0, 0.0, 90.0), "60.00s long"),
-        (add("a", -3.0, 0.0, 1.0), "start"),
-        (Command::RemoveClips { clip_ids: vec!["nope".into()], ripple: false }, "does not exist"),
+        (add("a", 0.0, 0.0, 90.0), "60.00 s lang"),
+        (add("a", -3.0, 0.0, 1.0), "het begin"),
+        (Command::RemoveClips { clip_ids: vec!["nope".into()], ripple: false }, "bestaat niet"),
         (
             Command::SetSettings {
                 width: Some(1081),
@@ -132,7 +132,7 @@ fn invalid_batches_change_nothing_and_explain_why() {
                 background: None,
                 master_volume_db: None,
             },
-            "even",
+            "even getallen",
         ),
         (
             Command::AddMedia {
@@ -144,7 +144,7 @@ fn invalid_batches_change_nothing_and_explain_why() {
                 mode: PlaceMode::Overwrite,
                 id: None,
             },
-            "no audio",
+            "geen geluid",
         ),
         (
             Command::AddMedia {
@@ -156,7 +156,7 @@ fn invalid_batches_change_nothing_and_explain_why() {
                 mode: PlaceMode::Overwrite,
                 id: None,
             },
-            "does not exist",
+            "bestaat niet",
         ),
     ];
     for (c, want) in cases {

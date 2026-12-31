@@ -15,7 +15,7 @@ pub fn bad(message: impl Into<String>) -> Error {
     Error::Status(StatusCode::UNPROCESSABLE_ENTITY, message.into())
 }
 pub fn missing(what: &str) -> Error {
-    Error::Status(StatusCode::NOT_FOUND, format!("{what} not found"))
+    Error::Status(StatusCode::NOT_FOUND, format!("{what} niet gevonden"))
 }
 pub fn conflict(message: impl Into<String>) -> Error {
     Error::Status(StatusCode::CONFLICT, message.into())
@@ -63,7 +63,7 @@ impl IntoResponse for Error {
             Self::Status(s, m) => (s, m),
             Self::Internal(e) => {
                 tracing::error!("{e:#}");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal error, see the log".into())
+                (StatusCode::INTERNAL_SERVER_ERROR, "er ging intern iets mis; kijk in het logboek".into())
             }
         };
         (status, Json(json!({ "error": { "status": status.as_u16(), "message": message } }))).into_response()

@@ -71,10 +71,10 @@ impl FromRequestParts<App> for Auth {
             .fetch_optional(&app.db)
             .await?;
             let Some((key_id, user_id, scopes, role)) = row else {
-                return Err(deny(StatusCode::UNAUTHORIZED, "invalid API key"));
+                return Err(deny(StatusCode::UNAUTHORIZED, "ongeldige API-key"));
             };
             if !scopes.contains(&scope) {
-                return Err(deny(StatusCode::FORBIDDEN, "this API key does not have the required scope"));
+                return Err(deny(StatusCode::FORBIDDEN, "deze API-key heeft hier geen recht op"));
             }
             sqlx::query(
                 "UPDATE api_keys SET last_used_at = ? WHERE id = ? AND coalesce(last_used_at, 0) < ?",
@@ -86,7 +86,7 @@ impl FromRequestParts<App> for Auth {
             .await?;
             Auth { user_id, role, via_key: true }
         } else {
-            let token = cookie(parts).ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "not logged in"))?;
+            let token = cookie(parts).ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "niet ingelogd"))?;
             let row: Option<(String, Role)> = sqlx::query_as(
                 "SELECT u.id, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0",
             )
@@ -94,11 +94,12 @@ impl FromRequestParts<App> for Auth {
             .bind(now())
             .fetch_optional(&app.db)
             .await?;
-            let (user_id, role) = row.ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "session expired"))?;
+            let (user_id, role) =
+                row.ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "je sessie is verlopen"))?;
             Auth { user_id, role, via_key: false }
         };
         if !auth.role.allows(scope) {
-            return Err(deny(StatusCode::FORBIDDEN, "your role does not allow this"));
+            return Err(deny(StatusCode::FORBIDDEN, "je rol geeft hier geen toegang toe"));
         }
         Ok(auth)
     }
@@ -147,7 +148,8 @@ pub async fn rate_limit(State(app): State<App>, req: Request, next: Next) -> Res
     match result {
         Ok(()) => next.run(req).await,
         Err(wait) => {
-            let mut r = deny(StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+            let mut r = deny(StatusCode::TOO_MANY_REQUESTS, "te veel aanvragen, probeer het zo opnieuw")
+                .into_response();
             r.headers_mut().insert(header::RETRY_AFTER, wait.max(1).into());
             r
         }
@@ -189,16 +191,16 @@ async fn load(app: &App, id: &str) -> Result<User> {
         .bind(id)
         .fetch_optional(&app.db)
         .await?
-        .ok_or_else(|| missing("user"))
+        .ok_or_else(|| missing("gebruiker"))
 }
 
 async fn create_user(app: &App, c: &Credentials, role: Role) -> Result<User> {
     let email = c.email.trim();
     if !email.contains('@') || email.len() > 254 {
-        return Err(bad("enter a valid e-mail address"));
+        return Err(bad("vul een geldig e-mailadres in"));
     }
     if c.password.chars().count() < 10 {
-        return Err(bad("the password must have at least 10 characters"));
+        return Err(bad("het wachtwoord moet minstens 10 tekens hebben"));
     }
     let password = c.password.clone();
     let hash = tokio::task::spawn_blocking(move || crypto::hash_password(&password))
@@ -220,7 +222,7 @@ async fn create_user(app: &App, c: &Credentials, role: Role) -> Result<User> {
         .execute(&app.db)
         .await
         .map_err(|e| match e.as_database_error() {
-            Some(d) if d.is_unique_violation() => bad("this e-mail address is already in use"),
+            Some(d) if d.is_unique_violation() => bad("dit e-mailadres is al in gebruik"),
             _ => e.into(),
         })?;
     load(app, &id).await
@@ -263,7 +265,7 @@ impl axum::extract::OptionalFromRequestParts<App> for OptionalAuth {
 async fn setup(State(app): State<App>, Json(c): Json<Credentials>) -> Result<Response> {
     let _guard = app.edit_lock.lock().await;
     if app.desktop.is_some() || user_count(&app).await? > 0 {
-        return Err(deny(StatusCode::FORBIDDEN, "setup has already been completed"));
+        return Err(deny(StatusCode::FORBIDDEN, "het eerste account bestaat al"));
     }
     let u = create_user(&app, &c, Role::Admin).await?;
     Ok(([(header::SET_COOKIE, session(&app, &u.id).await?)], Json(u)).into_response())
@@ -271,7 +273,7 @@ async fn setup(State(app): State<App>, Json(c): Json<Credentials>) -> Result<Res
 
 async fn register(State(app): State<App>, Json(c): Json<Credentials>) -> Result<Response> {
     if !app.cfg.allow_registration || user_count(&app).await? == 0 {
-        return Err(deny(StatusCode::FORBIDDEN, "registration is closed"));
+        return Err(deny(StatusCode::FORBIDDEN, "registreren is uitgeschakeld"));
     }
     let u = create_user(&app, &c, Role::Editor).await?;
     Ok(([(header::SET_COOKIE, session(&app, &u.id).await?)], Json(u)).into_response())
@@ -296,7 +298,7 @@ async fn login(State(app): State<App>, Json(c): Json<Credentials>) -> Result<Res
     .map_err(anyhow::Error::from)?;
     let id = id
         .filter(|_| ok)
-        .ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "e-mail address or password is incorrect"))?;
+        .ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "e-mailadres of wachtwoord klopt niet"))?;
     let u = load(&app, &id).await?;
     Ok(([(header::SET_COOKIE, session(&app, &id).await?)], Json(u)).into_response())
 }
@@ -319,7 +321,7 @@ async fn logout(State(app): State<App>, req: Request) -> Result<Response> {
 async fn desktop(State(app): State<App>, Query(q): Query<HashMap<String, String>>) -> Result<Response> {
     let expected = app.desktop_token.lock().unwrap().clone();
     if expected.is_none() || q.get("token") != expected.as_ref() {
-        return Err(deny(StatusCode::FORBIDDEN, "invalid token"));
+        return Err(deny(StatusCode::FORBIDDEN, "ongeldige toegangscode"));
     }
     *app.desktop_token.lock().unwrap() = None;
     let id: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = 'local@desktop'")
@@ -379,10 +381,10 @@ async fn create_key(
     Json(n): Json<NewApiKey>,
 ) -> Result<Json<CreatedApiKey>> {
     if a.via_key {
-        return Err(deny(StatusCode::FORBIDDEN, "API keys can only be created from a login session"));
+        return Err(deny(StatusCode::FORBIDDEN, "maak API-keys aan terwijl je bent ingelogd"));
     }
     if n.scopes.is_empty() || n.scopes.iter().any(|s| !a.role.allows(*s)) {
-        return Err(bad("choose at least one scope that your role allows"));
+        return Err(bad("kies minstens één recht dat bij je rol past"));
     }
     let key = crypto::random_token("ck_");
     let id = new_id();
@@ -441,7 +443,7 @@ async fn patch_user(
 ) -> Result<Json<User>> {
     load(&app, &id).await?;
     if id == a.user_id && (p.disabled == Some(true) || p.role.is_some_and(|r| r != Role::Admin)) {
-        return Err(bad("you cannot take away your own access"));
+        return Err(bad("je kunt je eigen toegang niet afnemen"));
     }
     if let Some(r) = p.role {
         sqlx::query("UPDATE users SET role = ? WHERE id = ?").bind(r).bind(&id).execute(&app.db).await?;
@@ -451,7 +453,7 @@ async fn patch_user(
     }
     if let Some(pw) = p.password {
         if pw.chars().count() < 10 {
-            return Err(bad("the password must have at least 10 characters"));
+            return Err(bad("het wachtwoord moet minstens 10 tekens hebben"));
         }
         let hash = crypto::hash_password(&pw)?;
         sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")

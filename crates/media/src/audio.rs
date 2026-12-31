@@ -39,7 +39,7 @@ pub fn measure_loudness(tools: &Tools, path: &Path, prefix: &str) -> Result<f64>
     text.lines()
         .rev()
         .find_map(|l| l.trim().strip_prefix("I:")?.trim().strip_suffix("LUFS")?.trim().parse().ok())
-        .ok_or_else(|| anyhow!("loudness could not be measured"))
+        .ok_or_else(|| anyhow!("het volume kon niet worden gemeten"))
 }
 
 /// Renders a cleaned-up copy of a source's audio track. The original is only read.

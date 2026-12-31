@@ -13,9 +13,9 @@ pub use validate::validate;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum EditError {
-    #[error("{0} '{1}' does not exist")]
+    #[error("{0} '{1}' bestaat niet")]
     NotFound(&'static str, String),
-    #[error("track '{0}' is locked")]
+    #[error("track '{0}' is vergrendeld")]
     Locked(String),
     #[error("{0}")]
     Invalid(String),

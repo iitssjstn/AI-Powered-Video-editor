@@ -33,7 +33,7 @@ pub async fn status(app: &App) -> Status {
 /// Runs one worker command and returns its JSON result. Blocking.
 pub fn run(app: &App, args: &[String], ctl: &Ctl) -> Result<Value> {
     let Some((program, base)) = app.cfg.worker.split_first() else {
-        bail!("the analysis worker is not installed");
+        bail!("het onderdeel voor AI-analyse is niet geïnstalleerd");
     };
     let out = app.cfg.dir("tmp").join(format!("{}.json", crate::new_id()));
     let mut c = command(program.as_ref(), args[0] != "status");
@@ -43,7 +43,7 @@ pub fn run(app: &App, args: &[String], ctl: &Ctl) -> Result<Value> {
     // Provider keys and other secrets are none of the worker's business.
     c.env_remove("CUTLINE_SECRET_KEY");
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().context("the analysis worker could not be started")?;
+    let mut child = c.spawn().context("het onderdeel voor AI-analyse kon niet worden gestart")?;
     let mut stderr = child.stderr.take().unwrap();
     let errors = std::thread::spawn(move || {
         let mut s = String::new();
@@ -82,7 +82,7 @@ pub fn run(app: &App, args: &[String], ctl: &Ctl) -> Result<Value> {
         let last = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error").to_string();
         return Err(anyhow!("{last}"));
     }
-    let text = std::fs::read_to_string(&out).context("the analysis worker returned nothing")?;
+    let text = std::fs::read_to_string(&out).context("het onderdeel voor AI-analyse gaf geen resultaat")?;
     std::fs::remove_file(&out).ok();
     Ok(serde_json::from_str(&text)?)
 }

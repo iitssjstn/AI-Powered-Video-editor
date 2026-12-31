@@ -84,7 +84,7 @@ impl App {
     pub async fn open(cfg: Config, desktop: Option<Arc<dyn Desktop>>) -> Result<Self> {
         for d in ["", "media", "derived", "renders", "tmp", "models"] {
             std::fs::create_dir_all(cfg.dir(d))
-                .with_context(|| format!("cannot create {}", cfg.dir(d).display()))?;
+                .with_context(|| format!("map {} kan niet worden gemaakt", cfg.dir(d).display()))?;
         }
         // Leftovers of interrupted uploads.
         for f in std::fs::read_dir(cfg.dir("tmp"))?.flatten() {
@@ -174,8 +174,9 @@ pub async fn start(cfg: Config, desktop: Option<Arc<dyn Desktop>>) -> Result<Run
     tasks::start_workers(&app).await?;
     webhooks::start(&app);
     let router = routes::router(app.clone());
-    let listener =
-        tokio::net::TcpListener::bind(&bind).await.with_context(|| format!("cannot listen on {bind}"))?;
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .with_context(|| format!("adres {bind} is niet beschikbaar"))?;
     let address = listener.local_addr()?;
     let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
     let server = tokio::spawn(async move { axum::serve(listener, service).await });

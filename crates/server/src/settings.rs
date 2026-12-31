@@ -107,10 +107,10 @@ async fn get_settings(State(app): State<App>, a: Auth) -> Result<Json<Settings>>
 
 async fn put_settings(State(app): State<App>, a: Auth, Json(s): Json<Settings>) -> Result<Json<Settings>> {
     if !WHISPER.contains(&s.whisper_model.as_str()) {
-        return Err(bad(format!("whisper_model must be one of {WHISPER:?}")));
+        return Err(bad(format!("kies een Whisper-model uit {WHISPER:?}")));
     }
     if !["dark", "light", "system"].contains(&s.theme.as_str()) {
-        return Err(bad("theme must be dark, light or system"));
+        return Err(bad("het thema moet dark, light of system zijn"));
     }
     for c in s.models.values() {
         provider(&app, &a.user_id, &c.provider_id).await?;
@@ -218,7 +218,7 @@ async fn provider(app: &App, user: &str, id: &str) -> Result<ProviderRow> {
     .bind(user)
     .fetch_optional(&app.db)
     .await?
-    .ok_or_else(|| missing("AI provider"))
+    .ok_or_else(|| missing("AI-provider"))
 }
 
 async fn list_providers(State(app): State<App>, a: Auth) -> Result<Json<Vec<ProviderView>>> {
@@ -232,9 +232,9 @@ async fn save_provider(app: &App, user: &str, id: Option<String>, p: ProviderInp
         .trim_end_matches('/')
         .to_string();
     let url = reqwest::Url::parse(&base)
-        .map_err(|_| bad("enter a complete address, such as http://localhost:11434/v1"))?;
+        .map_err(|_| bad("vul een volledig adres in, zoals http://localhost:11434/v1"))?;
     if !["http", "https"].contains(&url.scheme()) || !url.username().is_empty() {
-        return Err(bad("the address must start with http:// or https://"));
+        return Err(bad("het adres moet met http:// of https:// beginnen"));
     }
     let old = match &id {
         Some(i) => Some(provider(app, user, i).await?),
@@ -247,10 +247,10 @@ async fn save_provider(app: &App, user: &str, id: Option<String>, p: ProviderInp
         None => old.as_ref().filter(|o| o.base_url == base).and_then(|o| o.key_encrypted.clone()),
     };
     if key.is_some() && url.scheme() == "http" && !is_local(&base) {
-        return Err(bad("an API key can only be sent over https:// or to a local address"));
+        return Err(bad("een API-key mag alleen via https:// of naar een lokaal adres"));
     }
     if p.kind.needs_key() && key.is_none() {
-        return Err(bad("this provider needs an API key"));
+        return Err(bad("deze provider heeft een API-key nodig"));
     }
     let created = old.is_none();
     let id = id.unwrap_or_else(new_id);
@@ -323,7 +323,7 @@ pub async fn model(app: &App, user: &str, purpose: Purpose, fallback: bool) -> R
     let local = is_local(&row.base_url);
     if s.privacy.local_only && !local {
         return Err(bad(
-            "the privacy settings only allow local AI models, but an external provider is selected",
+            "volgens je privacy-instellingen mag alleen een lokaal AI-model worden gebruikt, maar er is een externe provider gekozen",
         ));
     }
     let price = row.prices.get(&c.model).copied().or_else(|| pricing::known(row.kind(), &c.model));
@@ -462,7 +462,7 @@ pub async fn profile(app: &App, user: &str, id: &str) -> Result<ProfileView> {
             .bind(user)
             .fetch_optional(&app.db)
             .await?;
-    let (name, p) = r.ok_or_else(|| missing("profile"))?;
+    let (name, p) = r.ok_or_else(|| missing("profiel"))?;
     Ok(ProfileView { id: id.into(), name, builtin: false, profile: p.0 })
 }
 
@@ -484,7 +484,7 @@ async fn add_profile(
         && (16..=8192).contains(&p.profile.height)
         && !p.name.trim().is_empty();
     if !ok {
-        return Err(bad("the profile contains invalid values"));
+        return Err(bad("het profiel bevat ongeldige waarden"));
     }
     let id = new_id();
     sqlx::query("INSERT INTO profiles (id, user_id, name, data, created_at) VALUES (?,?,?,?,?)")
@@ -504,7 +504,7 @@ async fn delete_profile(State(app): State<App>, a: Auth, Path(id): Path<String>)
         .execute(&app.db)
         .await?;
     if r.rows_affected() == 0 {
-        return Err(missing("profile"));
+        return Err(missing("profiel"));
     }
     Ok(Json(json!({})))
 }

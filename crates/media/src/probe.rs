@@ -34,13 +34,13 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Probe> {
         .args(safe_input())
         .arg(path)
         .output()
-        .context("could not start ffprobe")?;
+        .context("FFprobe kon niet worden gestart")?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr);
         // The message can contain the storage path; keep only the reason.
         let reason =
             e.lines().last().and_then(|l| l.rsplit(": ").next()).unwrap_or("unknown error").to_string();
-        bail!("not a readable media file ({reason})");
+        bail!("geen leesbaar mediabestand ({reason})");
     }
     let v: Value = serde_json::from_slice(&out.stdout)?;
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
@@ -49,7 +49,7 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Probe> {
     };
     let (video, audio) = (of("video"), of("audio"));
     if video.is_none() && audio.is_none() {
-        bail!("the file contains no video, audio or image");
+        bail!("het bestand bevat geen video, geluid of afbeelding");
     }
     let num = |v: &Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or(v.as_f64()).unwrap_or(0.0);
     let format = v["format"]["format_name"].as_str().unwrap_or("").to_string();
@@ -96,11 +96,11 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<Probe> {
         .into();
         hdr = matches!(s["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"));
         if width == 0 || height == 0 {
-            bail!("the video has no valid dimensions");
+            bail!("de video heeft geen geldige afmetingen");
         }
     }
     if !still && duration <= 0.0 {
-        bail!("the duration of the file could not be determined");
+        bail!("de duur van het bestand kon niet worden bepaald");
     }
     Ok(Probe {
         info: MediaInfo {

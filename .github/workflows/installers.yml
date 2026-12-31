@@ -59,6 +59,11 @@ jobs:
           desktop/bundle/worker/worker status
       - name: FFmpeg ophalen
         run: scripts/fetch-ffmpeg.sh ${{ matrix.system }}
+      - name: Tests met de meegeleverde FFmpeg
+        run: |
+          export PATH="$PWD/desktop/bundle/ffmpeg:$PATH"
+          ffmpeg -version | head -1
+          cargo test -p cutline-media -p cutline-server
       - name: Interface bouwen
         run: npm ci && npm run build
         working-directory: frontend

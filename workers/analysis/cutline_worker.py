@@ -41,7 +41,7 @@ def model_file(directory, name):
         with urllib.request.urlopen(url, timeout=60) as r:
             data = r.read()
         if hashlib.sha256(data).hexdigest() != sha:
-            raise RuntimeError(f"downloaded model {name} has an unexpected checksum")
+            raise RuntimeError(f"het gedownloade model {name} klopt niet met de verwachte controlesom")
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_bytes(data)
         tmp.replace(path)
@@ -59,7 +59,7 @@ def ffmpeg_read(args, size):
                 break
             yield block
     if p.returncode:
-        raise RuntimeError("ffmpeg could not decode the file")
+        raise RuntimeError("FFmpeg kon het bestand niet lezen")
 
 
 def transcribe(a):
@@ -304,7 +304,7 @@ def main():
     try:
         result = {"status": status, "transcribe": transcribe, "detect": detect, "diarize": diarize}[a.command](a)
     except ImportError as e:
-        sys.exit(f"python package '{e.name}' is not installed")
+        sys.exit(f"Python-onderdeel '{e.name}' is niet geïnstalleerd")
     except Exception as e:  # the server shows the last line to the user
         sys.exit(f"{type(e).__name__}: {str(e).splitlines()[0][:300] if str(e) else 'unknown error'}")
     if a.output:

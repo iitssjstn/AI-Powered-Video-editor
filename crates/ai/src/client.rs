@@ -197,7 +197,7 @@ impl Client {
         if v["stop_reason"] == "refusal" {
             return Err(AiError::Refused);
         }
-        let blocks = v["content"].as_array().ok_or_else(|| AiError::Malformed("no content".into()))?;
+        let blocks = v["content"].as_array().ok_or_else(|| AiError::Malformed("geen inhoud".into()))?;
         let text = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
         let truncated = v["stop_reason"] == "max_tokens";
         let calls = if v["stop_reason"] == "tool_use" {
@@ -409,7 +409,7 @@ impl Client {
         }
         let parts = c["content"]["parts"].as_array().cloned().unwrap_or_default();
         if parts.is_empty() && c["finishReason"] != "MAX_TOKENS" {
-            return Err(AiError::Malformed(format!("empty reply ({})", str(&c["finishReason"]))));
+            return Err(AiError::Malformed(format!("leeg antwoord ({})", str(&c["finishReason"]))));
         }
         let text = parts.iter().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str()).collect();
         let calls = parts
@@ -486,7 +486,7 @@ impl Client {
         if matches!(self.kind, ProviderKind::Anthropic | ProviderKind::Gemini) {
             return Err(AiError::Api {
                 status: 400,
-                message: "this provider has no transcription endpoint".into(),
+                message: "deze provider kan geen spraak uitschrijven".into(),
             });
         }
         let url = format!("{}/audio/transcriptions", self.base);
@@ -509,7 +509,7 @@ impl Client {
             .await?;
         let words = v["words"].as_array().ok_or_else(|| {
             AiError::Malformed(
-                "the transcription contains no word timestamps; choose a model that supports them".into(),
+                "het transcript bevat geen tijden per woord; kies een model dat die wel geeft".into(),
             )
         })?;
         Ok((
@@ -534,11 +534,11 @@ fn int(v: &Value) -> u64 {
 
 fn describe(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        "timed out".into()
+        "geen antwoord binnen de tijd".into()
     } else if e.is_connect() {
-        "connection refused or host unknown".into()
+        "verbinding geweigerd of adres onbekend".into()
     } else {
-        "connection interrupted".into()
+        "verbinding verbroken".into()
     }
 }
 
