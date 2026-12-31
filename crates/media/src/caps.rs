@@ -1,10 +1,10 @@
 //! Finds out which encoders really work on this machine by encoding a few frames.
 
-use crate::proc::Tools;
+use crate::proc::{command, Tools};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +59,7 @@ pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 impl Capabilities {
     pub fn detect(tools: &Tools) -> Self {
         let text = |args: &[&str]| {
-            Command::new(&tools.ffmpeg)
+            command(&tools.ffmpeg, false)
                 .args(args)
                 .stdin(Stdio::null())
                 .output()
@@ -91,7 +91,7 @@ impl Capabilities {
 }
 
 fn works(tools: &Tools, name: &str) -> bool {
-    let mut c = Command::new(&tools.ffmpeg);
+    let mut c = command(&tools.ffmpeg, false);
     c.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     let mut filter = "format=yuv420p";
     if name.ends_with("_vaapi") {

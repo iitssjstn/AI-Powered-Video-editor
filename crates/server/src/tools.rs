@@ -1,0 +1,1752 @@
+//! Editing tools. The AI agent, the quick actions in the interface and the public API all use
+//! these. A tool can read analysis results and change the timeline through validated commands;
+//! none can reach the file system, the network or a shell.
+
+use crate::api::{Api, Empty, Scope};
+use crate::auth::Auth;
+use crate::error::{bad, Result};
+use crate::media::{self, Media, Stage};
+use crate::projects::{self, Actor, EditRequest};
+use crate::settings::{self, Purpose};
+use crate::tasks::{self, Done, Handle, Task};
+use crate::App;
+use axum::extract::{Path, State};
+use axum::routing::{get, post};
+use axum::Json;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use cutline_ai::agent::{ToolOutput, Toolbox};
+use cutline_ai::{Message, Part, ToolDef};
+use cutline_core::captions::{self, CaptionOptions};
+use cutline_core::command::TimeRange;
+use cutline_core::*;
+use cutline_media::analyze::{AudioAnalysis, Repeat, VisualAnalysis};
+use cutline_media::render::ExportSettings;
+use cutline_media::{audio, highlights};
+use schemars::{gen::SchemaSettings, JsonSchema};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Only suggest; the user picks what to apply.
+    Assistant,
+    /// Show a plan first and edit after approval.
+    Assisted,
+    /// Do everything and deliver a result to review.
+    Autopilot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Suggestion {
+    pub label: String,
+    pub commands: Vec<Command>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// What the result will be, in one or two sentences.
+    pub summary: String,
+    pub steps: Vec<PlanStep>,
+    /// Expected length of the result in seconds.
+    pub expected_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStep {
+    pub title: String,
+    pub detail: String,
+}
+
+pub struct Ctx {
+    pub h: Handle,
+    pub project: String,
+    pub mode: Option<Mode>,
+    pub approved: bool,
+    /// Working copy in assistant mode; the real project is not touched.
+    pub draft: Option<Mutex<Timeline>>,
+    pub suggestions: Mutex<Vec<Suggestion>>,
+    pub plan: Mutex<Option<Plan>>,
+    /// Projects made by this task, such as shorts.
+    pub created: Mutex<Vec<Value>>,
+    pub exports: Mutex<Vec<String>>,
+    pub text_allowed: bool,
+    pub frames_allowed: bool,
+}
+
+type Out = Result<ToolOutput>;
+
+fn say(text: impl Into<String>) -> Out {
+    Ok(ToolOutput { text: text.into(), ..Default::default() })
+}
+
+fn t(v: f64) -> String {
+    format!("{v:.2}")
+}
+
+// --- inputs ------------------------------------------------------------------------------------
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoInput {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnalyzeIn {
+    /// Omit for all media in the project.
+    media_ids: Option<Vec<String>>,
+    /// Omit for all local analyses.
+    stages: Option<Vec<Stage>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MediaRange {
+    media_id: String,
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MediaIn {
+    media_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SearchIn {
+    query: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HighlightsIn {
+    media_id: String,
+    count: usize,
+    /// Length of each moment in seconds.
+    seconds: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SourceFramesIn {
+    media_id: String,
+    /// Source seconds, at most 8.
+    times: Vec<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TimelineFramesIn {
+    /// Timeline seconds, at most 8.
+    times: Vec<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TimelineIn {
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditIn {
+    /// Short description for the version history, in the user's language.
+    label: String,
+    /// Commands as described for this tool.
+    commands: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Segment {
+    media_id: String,
+    start: f64,
+    end: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MontageIn {
+    /// Source parts in the order they should appear.
+    segments: Vec<Segment>,
+    /// Transition between segments; omit for hard cuts.
+    transition: Option<Transition>,
+    /// Clear the timeline first (default) or append to the main track.
+    #[serde(default = "yes")]
+    replace: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct SilenceIn {
+    /// Shortest pause to remove.
+    min_seconds: f64,
+    /// Quiet time to keep on each side of a cut.
+    padding: f64,
+}
+impl Default for SilenceIn {
+    fn default() -> Self {
+        Self { min_seconds: 0.6, padding: 0.12 }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct CaptionsIn {
+    /// clean, bold or karaoke (highlights the spoken word).
+    style: String,
+}
+impl Default for CaptionsIn {
+    fn default() -> Self {
+        Self { style: "clean".into() }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReframeIn {
+    width: u32,
+    height: u32,
+    /// Keep the most prominent face in view.
+    #[serde(default = "yes")]
+    follow_faces: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct EnhanceIn {
+    /// Noise reduction 0-1.
+    denoise: f64,
+    voice_enhance: bool,
+    normalize: bool,
+    /// Omit for all clips with speech.
+    clip_ids: Option<Vec<String>>,
+}
+impl Default for EnhanceIn {
+    fn default() -> Self {
+        Self { denoise: 0.5, voice_enhance: true, normalize: true, clip_ids: None }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DuckIn {
+    /// Audio track that holds the music.
+    track_id: String,
+    /// How much quieter during speech, in dB.
+    #[serde(default = "twelve")]
+    reduction_db: f64,
+}
+fn twelve() -> f64 {
+    12.0
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct ZoomIn {
+    /// Extra zoom on every other clip, 0.05-0.5.
+    strength: f64,
+}
+impl Default for ZoomIn {
+    fn default() -> Self {
+        Self { strength: 0.12 }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ShortIn {
+    title: String,
+    segments: Vec<Segment>,
+    #[serde(default = "w1080")]
+    width: u32,
+    #[serde(default = "h1920")]
+    height: u32,
+    /// none, clean, bold or karaoke.
+    #[serde(default = "karaoke")]
+    captions: String,
+    #[serde(default = "yes")]
+    follow_faces: bool,
+}
+fn w1080() -> u32 {
+    1080
+}
+fn h1920() -> u32 {
+    1920
+}
+fn karaoke() -> String {
+    "karaoke".into()
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct MakeShortsIn {
+    count: usize,
+    seconds: f64,
+    captions: String,
+}
+impl Default for MakeShortsIn {
+    fn default() -> Self {
+        Self { count: 3, seconds: 30.0, captions: karaoke() }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct AutoHighlightsIn {
+    /// Length of the whole video.
+    target_seconds: f64,
+    /// Length of each moment.
+    moment_seconds: f64,
+}
+impl Default for AutoHighlightsIn {
+    fn default() -> Self {
+        Self { target_seconds: 180.0, moment_seconds: 15.0 }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
+struct CheckIn {
+    /// Wanted length, to compare with.
+    target_seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportIn {
+    #[serde(default)]
+    settings: ExportSettings,
+}
+
+const COMMANDS: &str = r##"Change the timeline with a batch of commands; all succeed or none. Times are timeline seconds. Each command is an object with "type" and these fields (? = optional):
+add_track{kind:video|audio|subtitle,name?,index?,id?} remove_track{track_id} update_track{track_id,name?,muted?,solo?,hidden?,locked?,volume_db?,pan?} move_track{track_id,index}
+add_media{track_id,media_id,start?,source_in,source_out?,mode?:overwrite|insert,id?}
+add_clip{track_id,clip:{start,duration,content:{type:"text",text,style?}|{type:"solid",color},transform?,effects?},mode?}
+remove_clips{clip_ids,ripple?} move_clip{clip_id,track_id?,start,mode?} trim_clip{clip_id,start?,end?,ripple?} split{time,clip_ids?} merge_clips{clip_ids} set_speed{clip_id,speed,ripple?}
+delete_ranges{ranges:[{start,end}],ripple?,track_ids?} (cuts all tracks in sync)
+update_clips{clip_ids,patch:{name?,transform?:{x,y,scale,rotation,opacity,fit:contain|cover,flip_h,crop_left,crop_top,crop_right,crop_bottom},color?:{exposure,brightness,contrast,saturation,temperature,tint,shadows,highlights} (all -1..1),effects?:{blur,vignette,fade_in,fade_out},audio?:{muted,volume_db,pan,fade_in,fade_out,processing:{denoise,voice_enhance,normalize}},text?,style?:{font:Inter|Montserrat|Anton|"Bebas Neue",size,weight,italic,uppercase,align,color,highlight_color,outline_color,outline_width,box_color,shadow,max_width,animation:none|fade|pop|slide_up}}}
+set_keyframes{clip_id,property:x|y|scale|rotation|opacity|volume_db|pan|blur|exposure|brightness|contrast|saturation|temperature,keyframes:[{time (from clip start),value,easing?:linear|hold|ease_in|ease_out|ease_in_out}]}
+set_transition{clip_id,transition:{kind:crossfade|dip|wipe_left|wipe_right|slide_left|slide_right|zoom,duration}|null} (at the start of the clip)
+detach_audio{clip_id,track_id?} set_settings{width?,height?,fps_num?,fps_den?,background?,master_volume_db?} add_marker{time,label,color?} remove_marker{marker_id} add_captions{cues:[{start,end,text}],track_id?,style?,y?,replace?}"##;
+
+struct Spec {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+    edits: bool,
+}
+
+fn schema<T: JsonSchema>() -> Value {
+    let mut s = SchemaSettings::draft07();
+    s.inline_subschemas = true;
+    s.meta_schema = None;
+    let mut v = json!(s.into_generator().into_root_schema_for::<T>());
+    if let Some(o) = v.as_object_mut() {
+        o.remove("title");
+        o.entry("properties").or_insert(json!({}));
+    }
+    v
+}
+
+const SPECS: [Spec; 23] = [
+    Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
+    Spec { name: "analyze_media", description: "Run analysis that is still missing and wait for it. Results are cached. Stages descriptions and moments use a language model and cost tokens.", schema: schema::<AnalyzeIn>, edits: false },
+    Spec { name: "get_analysis", description: "Scenes, silences, people, objects, speakers, repeats, descriptions and important moments of one source, summarised.", schema: schema::<MediaIn>, edits: false },
+    Spec { name: "get_transcript", description: "What is said in a source, with source times in seconds.", schema: schema::<MediaRange>, edits: false },
+    Spec { name: "search_transcript", description: "Find where words are said in any source.", schema: schema::<SearchIn>, edits: false },
+    Spec { name: "find_highlights", description: "Best moments of a source by loudness, movement, speech and reactions. Edges fall in pauses.", schema: schema::<HighlightsIn>, edits: false },
+    Spec { name: "view_source_frames", description: "Look at frames of a source.", schema: schema::<SourceFramesIn>, edits: false },
+    Spec { name: "view_timeline_frames", description: "Look at the edited result exactly as it will be exported.", schema: schema::<TimelineFramesIn>, edits: false },
+    Spec { name: "get_timeline", description: "Current tracks and clips with their ids.", schema: schema::<TimelineIn>, edits: false },
+    Spec { name: "check_result", description: "Check the edit: length, gaps, very short clips, captions, dark frames and loudness. Use before finishing.", schema: schema::<CheckIn>, edits: false },
+    Spec { name: "edit_timeline", description: COMMANDS, schema: schema::<EditIn>, edits: true },
+    Spec { name: "build_montage", description: "Assemble source parts on the main video track in the given order.", schema: schema::<MontageIn>, edits: true },
+    Spec { name: "remove_silences", description: "Cut pauses out of the whole timeline.", schema: schema::<SilenceIn>, edits: true },
+    Spec { name: "remove_repeats", description: "Remove sentences that are said again right after (retakes); the last take stays.", schema: schema::<NoInput>, edits: true },
+    Spec { name: "add_captions", description: "Replace the captions with new ones from the transcript that follow the current edit. Do this after cutting.", schema: schema::<CaptionsIn>, edits: true },
+    Spec { name: "reframe", description: "Change the canvas size and fill it with the picture, optionally following faces.", schema: schema::<ReframeIn>, edits: true },
+    Spec { name: "enhance_audio", description: "Reduce background noise, improve speech and even out loudness.", schema: schema::<EnhanceIn>, edits: true },
+    Spec { name: "duck_music", description: "Lower the music on a track while someone speaks.", schema: schema::<DuckIn>, edits: true },
+    Spec { name: "auto_zoom", description: "Punch in on every other clip for more pace, centred on a face when known.", schema: schema::<ZoomIn>, edits: true },
+    Spec { name: "create_short", description: "Make a separate project, such as a vertical video, from source parts. The current timeline stays as it is.", schema: schema::<ShortIn>, edits: true },
+    Spec { name: "make_shorts", description: "Automatically make several vertical videos from the best moments, each as a separate project.", schema: schema::<MakeShortsIn>, edits: true },
+    Spec { name: "auto_highlights", description: "Automatically replace the timeline with the best moments in chronological order.", schema: schema::<AutoHighlightsIn>, edits: true },
+    Spec { name: "start_export", description: "Export the project in the background. Only when the user asked for a file.", schema: schema::<ExportIn>, edits: true },
+];
+
+impl Toolbox for Ctx {
+    fn definitions(&self) -> Vec<ToolDef> {
+        let mut out: Vec<ToolDef> = SPECS
+            .iter()
+            .filter(|s| !(s.name == "start_export" && self.mode != Some(Mode::Autopilot)))
+            .map(|s| ToolDef { name: s.name.into(), description: s.description.into(), schema: (s.schema)() })
+            .collect();
+        if self.mode == Some(Mode::Assisted) {
+            out.push(ToolDef {
+                name: "propose_plan".into(),
+                description:
+                    "Show the montage plan to the user and wait for approval. Required before the first edit."
+                        .into(),
+                schema: schema::<Plan>(),
+            });
+        }
+        out
+    }
+
+    async fn call(&self, name: &str, input: Value) -> ToolOutput {
+        let result = self.dispatch(name, input.clone()).await;
+        let ok = matches!(&result, Ok(o) if !o.is_error);
+        self.h
+            .app
+            .audit(&self.h.task.user_id, Some(&self.project), Some(&self.h.task.id), name, &input, ok)
+            .await;
+        result.unwrap_or_else(|e| {
+            if let crate::error::Error::Internal(e) = &e {
+                tracing::warn!("tool {name}: {e:#}");
+            }
+            ToolOutput { text: format!("Error: {e}"), is_error: true, ..Default::default() }
+        })
+    }
+}
+
+fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|e| bad(format!("invalid input: {e}")))
+}
+
+impl Ctx {
+    pub fn new(h: Handle, project: String, mode: Option<Mode>) -> Self {
+        Self {
+            h,
+            project,
+            mode,
+            approved: mode != Some(Mode::Assisted),
+            draft: None,
+            suggestions: Default::default(),
+            plan: Default::default(),
+            created: Default::default(),
+            exports: Default::default(),
+            text_allowed: true,
+            frames_allowed: true,
+        }
+    }
+
+    fn app(&self) -> &App {
+        &self.h.app
+    }
+    fn user(&self) -> &str {
+        &self.h.task.user_id
+    }
+
+    pub async fn dispatch(&self, name: &str, input: Value) -> Out {
+        if name == "propose_plan" && self.mode == Some(Mode::Assisted) {
+            let p: Plan = parse(input)?;
+            if self.approved {
+                return Err(bad("the plan is already approved; carry it out"));
+            }
+            if p.steps.is_empty() {
+                return Err(bad("the plan needs at least one step"));
+            }
+            *self.plan.lock().unwrap() = Some(p);
+            return Ok(ToolOutput {
+                text: "The plan is shown to the user.".into(),
+                pause: true,
+                ..Default::default()
+            });
+        }
+        let spec =
+            SPECS.iter().find(|s| s.name == name).ok_or_else(|| bad(format!("unknown tool '{name}'")))?;
+        if spec.edits && !self.approved {
+            return Err(bad("the user has not approved a plan yet; call propose_plan first"));
+        }
+        match name {
+            "list_media" => self.list_media().await,
+            "analyze_media" => self.analyze(parse(input)?).await,
+            "get_analysis" => self.get_analysis(parse(input)?).await,
+            "get_transcript" => self.get_transcript(parse(input)?).await,
+            "search_transcript" => self.search(parse(input)?).await,
+            "find_highlights" => self.find_highlights(parse(input)?).await,
+            "view_source_frames" => self.view_source(parse(input)?).await,
+            "view_timeline_frames" => self.view_timeline(parse(input)?).await,
+            "get_timeline" => {
+                let i: TimelineIn = parse(input)?;
+                let tl = self.timeline().await?;
+                say(self.describe(&tl, i.start.unwrap_or(0.0), i.end.unwrap_or(f64::MAX)).await?)
+            }
+            "check_result" => self.check(parse(input)?).await,
+            "edit_timeline" => {
+                let i: EditIn = parse(input)?;
+                let mut commands = vec![];
+                for (n, c) in i.commands.into_iter().enumerate() {
+                    commands
+                        .push(serde_json::from_value(c).map_err(|e| bad(format!("command {}: {e}", n + 1)))?);
+                }
+                self.apply(&i.label, commands).await
+            }
+            "build_montage" => self.montage(parse(input)?).await,
+            "remove_silences" => self.remove_silences(parse(input)?).await,
+            "remove_repeats" => self.remove_repeats().await,
+            "add_captions" => self.captions(parse(input)?).await,
+            "reframe" => self.reframe(parse(input)?).await,
+            "enhance_audio" => self.enhance(parse(input)?).await,
+            "duck_music" => self.duck(parse(input)?).await,
+            "auto_zoom" => self.zoom(parse(input)?).await,
+            "create_short" => self.short(parse(input)?).await,
+            "make_shorts" => self.make_shorts(parse(input)?).await,
+            "auto_highlights" => self.auto_highlights(parse(input)?).await,
+            "start_export" => {
+                let i: ExportIn = parse(input)?;
+                let t = tasks::start_render(self.app(), self.user(), &self.project, i.settings).await?;
+                self.exports.lock().unwrap().push(t.id);
+                say("The export has started and appears in the export list when it is ready.")
+            }
+            _ => Err(bad("unknown tool")),
+        }
+    }
+
+    pub async fn timeline(&self) -> Result<Timeline> {
+        if let Some(d) = &self.draft {
+            return Ok(d.lock().unwrap().clone());
+        }
+        Ok(projects::load(self.app(), self.user(), &self.project).await?.timeline)
+    }
+
+    async fn apply(&self, label: &str, commands: Vec<Command>) -> Out {
+        let before = self.timeline().await?.duration();
+        if let Some(d) = &self.draft {
+            let catalog = projects::catalog(self.app(), &self.project).await?;
+            let mut tl = d.lock().unwrap();
+            *tl = apply_all(&tl, &commands, &catalog)?;
+            self.suggestions.lock().unwrap().push(Suggestion { label: label.into(), commands });
+        } else {
+            let e = EditRequest { commands, base_revision: None, label: Some(label.into()) };
+            projects::edit(self.app(), self.user(), &self.project, Actor::Ai, e).await?;
+        }
+        let tl = self.timeline().await?;
+        let clips = tl.clips().count();
+        say(format!(
+            "Done: {label}. The timeline is now {} s with {clips} clips (was {} s).",
+            t(tl.duration()),
+            t(before)
+        ))
+    }
+
+    async fn media(&self) -> Result<Vec<Media>> {
+        media::of_project(self.app(), &self.project).await
+    }
+    async fn medium(&self, id: &str) -> Result<Media> {
+        self.media()
+            .await?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| bad(format!("media '{id}' is not in this project")))
+    }
+    async fn analysis<T: DeserializeOwned>(&self, id: &str, kind: &str) -> Result<Option<T>> {
+        media::analysis(self.app(), id, kind).await
+    }
+
+    /// Runs missing stages. Used by tools that depend on them.
+    async fn ensure(&self, ids: Vec<String>, stages: Vec<Stage>) -> Result<Value> {
+        let r = media::AnalyzeRequest {
+            media_ids: ids,
+            stages: Some(stages),
+            language: None,
+            speakers: None,
+            force: false,
+        };
+        Ok(tasks::analyze_all(&self.h, &r).await?)
+    }
+
+    // --- looking -------------------------------------------------------------------------------
+
+    async fn list_media(&self) -> Out {
+        let mut out = String::new();
+        for m in self.media().await? {
+            let i = &m.probe.info;
+            let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM analyses WHERE media_id = ?")
+                .bind(&m.id)
+                .fetch_all(&self.app().db)
+                .await?;
+            out += &format!(
+                "{} \"{}\" {:?} {} s {}x{} {:.2} fps sound:{} status:{} analysed:[{}]\n",
+                m.id,
+                m.name,
+                i.kind,
+                t(i.duration),
+                i.width,
+                i.height,
+                m.probe.fps,
+                i.has_audio,
+                m.status,
+                kinds.join(",")
+            );
+        }
+        say(if out.is_empty() { "The project has no media.".into() } else { out })
+    }
+
+    async fn analyze(&self, i: AnalyzeIn) -> Out {
+        let all: Vec<String> = self.media().await?.into_iter().map(|m| m.id).collect();
+        let ids = i.media_ids.unwrap_or_else(|| all.clone());
+        if let Some(x) = ids.iter().find(|x| !all.contains(x)) {
+            return Err(bad(format!("media '{x}' is not in this project")));
+        }
+        let stages = i
+            .stages
+            .unwrap_or_else(|| vec![Stage::Visual, Stage::Transcript, Stage::Detect, Stage::Speakers]);
+        say(self.ensure(ids, stages).await?.to_string())
+    }
+
+    async fn get_analysis(&self, i: MediaIn) -> Out {
+        let m = self.medium(&i.media_id).await?;
+        let mut out = String::new();
+        if let Some(a) = self.analysis::<AudioAnalysis>(&m.id, "audio").await? {
+            let total: f64 = a.silences.iter().map(|s| s.end - s.start).sum();
+            out += &format!(
+                "Sound: {} LUFS, noise floor {} dB, {} silences ({} s in total), {} loud peaks at {}\n",
+                a.integrated_lufs.map_or("?".into(), |l| format!("{l:.1}")),
+                a.noise_floor_db,
+                a.silences.len(),
+                t(total),
+                a.peaks.len(),
+                a.peaks.iter().take(40).map(|p| t(p.time)).collect::<Vec<_>>().join(" ")
+            );
+        }
+        if let Some(v) = self.analysis::<VisualAnalysis>(&m.id, "visual").await? {
+            out += &format!(
+                "Scenes ({}): {}\n",
+                v.scenes.len(),
+                v.scenes
+                    .iter()
+                    .take(150)
+                    .map(|s| format!("{}-{} motion {:.3}", t(s.start), t(s.end), s.motion))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            for p in v.issues.iter().take(60) {
+                out += &format!("Problem: {} {}-{}\n", p.kind, t(p.start), t(p.end));
+            }
+            for r in v.repeats.iter().take(30) {
+                out += &format!("Similar shot: {} and {}\n", t(r.first.start), t(r.again.start));
+            }
+        }
+        if let Some(d) = self.analysis::<Value>(&m.id, "detect").await? {
+            let faces = d["faces"].as_array().map_or(&[][..], |v| v);
+            let mut labels: HashMap<String, (usize, f64)> = HashMap::new();
+            for o in d["objects"].as_array().into_iter().flatten() {
+                let time = o["time"].as_f64().unwrap_or(0.0);
+                for x in o["objects"].as_array().into_iter().flatten() {
+                    labels.entry(x["label"].as_str().unwrap_or("?").into()).or_insert((0, time)).0 += 1;
+                }
+            }
+            let mut l: Vec<_> = labels.into_iter().collect();
+            l.sort_by_key(|x| std::cmp::Reverse(x.1 .0));
+            out += &format!(
+                "Faces in {} sampled frames. Objects: {}\n",
+                faces.len(),
+                l.iter()
+                    .take(20)
+                    .map(|(k, (n, at))| format!("{k} ×{n} (first {})", t(*at)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if let Some(s) = self.analysis::<Value>(&m.id, "speakers").await? {
+            out += &format!(
+                "Speakers: {}. Turns: {}\n",
+                s["speakers"],
+                s["turns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(80)
+                    .map(|x| format!(
+                        "S{} {:.1}-{:.1}",
+                        x["speaker"],
+                        x["start"].as_f64().unwrap_or(0.0),
+                        x["end"].as_f64().unwrap_or(0.0)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+        }
+        if self.text_allowed {
+            for r in self
+                .analysis::<Vec<Repeat>>(&m.id, "speech_repeats")
+                .await?
+                .unwrap_or_default()
+                .iter()
+                .take(30)
+            {
+                out += &format!(
+                    "Sentence at {}-{} is said again at {}-{}\n",
+                    t(r.first.start),
+                    t(r.first.end),
+                    t(r.again.start),
+                    t(r.again.end)
+                );
+            }
+            for (kind, title) in [("moments", "Important moment"), ("descriptions", "Picture")] {
+                for x in self.analysis::<Vec<Value>>(&m.id, kind).await?.unwrap_or_default().iter().take(80) {
+                    let text = x["title"].as_str().or(x["text"].as_str()).unwrap_or("");
+                    out += &format!(
+                        "{title} {:.1}-{:.1}: {text} {}\n",
+                        x["start"].as_f64().unwrap_or(0.0),
+                        x["end"].as_f64().unwrap_or(0.0),
+                        x["reason"].as_str().unwrap_or("")
+                    );
+                }
+            }
+        }
+        say(if out.is_empty() { "Nothing analysed yet; call analyze_media.".into() } else { out })
+    }
+
+    fn check_text(&self) -> Result<()> {
+        if self.text_allowed {
+            Ok(())
+        } else {
+            Err(bad("the user does not allow sending transcripts to this AI provider"))
+        }
+    }
+
+    async fn get_transcript(&self, i: MediaRange) -> Out {
+        self.check_text()?;
+        let m = self.medium(&i.media_id).await?;
+        let (a, b) = (i.start.unwrap_or(0.0), i.end.unwrap_or(f64::MAX));
+        let words: Vec<Word> =
+            media::words(self.app(), &m.id).await?.into_iter().filter(|w| w.end > a && w.start < b).collect();
+        if words.is_empty() {
+            return say("No speech here, or the source has not been transcribed yet (analyze_media with stage transcript).");
+        }
+        let speakers = self.analysis::<Value>(&m.id, "speakers").await?;
+        let mut text = String::new();
+        for l in transcript_lines(&words, speakers.as_ref()) {
+            if text.len() > 40_000 {
+                text += "... continues; request again with start = the last time above";
+                break;
+            }
+            text += &l;
+            text.push('\n');
+        }
+        say(text)
+    }
+
+    async fn search(&self, i: SearchIn) -> Out {
+        self.check_text()?;
+        let clean = |s: &str| s.to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
+        let q = clean(&i.query);
+        let q: Vec<&str> = q.split_whitespace().collect();
+        if q.is_empty() {
+            return Err(bad("enter words to search for"));
+        }
+        let mut out = vec![];
+        for m in self.media().await? {
+            let words = media::words(self.app(), &m.id).await?;
+            let norm: Vec<String> = words.iter().map(|w| clean(&w.text)).collect();
+            for (n, w) in norm.windows(q.len()).enumerate() {
+                if w.iter().zip(&q).all(|(a, b)| a.contains(b)) && out.len() < 60 {
+                    let (a, b) = (n.saturating_sub(8), (n + q.len() + 8).min(words.len()));
+                    let context: Vec<&str> = words[a..b].iter().map(|w| w.text.as_str()).collect();
+                    out.push(format!(
+                        "{} {}-{}: {}",
+                        m.id,
+                        t(words[n].start),
+                        t(words[n + q.len() - 1].end),
+                        context.join(" ")
+                    ));
+                }
+            }
+        }
+        say(if out.is_empty() { "Not found.".into() } else { out.join("\n") })
+    }
+
+    async fn best(&self, m: &Media, count: usize, seconds: f64) -> Result<Vec<highlights::Highlight>> {
+        let audio = self.analysis::<AudioAnalysis>(&m.id, "audio").await?;
+        let visual = self.analysis::<VisualAnalysis>(&m.id, "visual").await?;
+        let words = media::words(self.app(), &m.id).await?;
+        Ok(highlights::find(
+            m.probe.info.duration,
+            audio.as_ref(),
+            visual.as_ref(),
+            &words,
+            count.clamp(1, 100),
+            seconds,
+        ))
+    }
+
+    async fn find_highlights(&self, i: HighlightsIn) -> Out {
+        let m = self.medium(&i.media_id).await?;
+        self.ensure(vec![m.id.clone()], vec![Stage::Visual]).await?;
+        let mut list = self.best(&m, i.count, i.seconds).await?;
+        if !self.text_allowed {
+            list.iter_mut().for_each(|h| h.transcript.clear());
+        }
+        say(serde_json::to_string(&list)?)
+    }
+
+    /// Hands frames to the agent, or to a separate image model that answers in text.
+    async fn show(&self, images: Vec<String>, times: &[f64]) -> Out {
+        let list = times.iter().map(|v| t(*v)).collect::<Vec<_>>().join(", ");
+        let chosen =
+            settings::load(self.app(), self.user()).await?.models.contains_key(&Purpose::ImageRecognition);
+        if chosen {
+            if let Some(ai) =
+                settings::model(self.app(), self.user(), Purpose::ImageRecognition, false).await?
+            {
+                if !(ai.local || ai.privacy.frames) {
+                    return Err(bad("the user does not allow sending images to the image model's provider"));
+                }
+                let mut parts = vec![Part::Text { text: format!("Describe each of these video frames (times: {list}) in one or two sentences: people, action, framing, text on screen and visible problems.") }];
+                parts.extend(images.into_iter().map(|data| Part::Image { data }));
+                let req = cutline_ai::Request {
+                    messages: vec![Message::User { parts }],
+                    max_tokens: 4000,
+                    ..Default::default()
+                };
+                let r = ai.client.chat(&req).await.map_err(|e| bad(e.to_string()))?;
+                settings::record_usage(self.app(), self.user(), Some(&self.h.task.id), &ai, &r.usage).await;
+                return say(r.text);
+            }
+        }
+        if !self.frames_allowed {
+            return Err(bad("the user does not allow sending images to this AI provider"));
+        }
+        Ok(ToolOutput { text: format!("Frames at {list}"), images, ..Default::default() })
+    }
+
+    async fn view_source(&self, i: SourceFramesIn) -> Out {
+        let m = self.medium(&i.media_id).await?;
+        if i.times.is_empty() || i.times.len() > 8 {
+            return Err(bad("give 1 to 8 times"));
+        }
+        let images = tasks::stills(&self.h, &m, i.times.clone(), 768).await?;
+        self.show(images, &i.times).await
+    }
+
+    async fn frames(&self, times: &[f64], height: u32) -> Result<Vec<cutline_media::compose::Sprite>> {
+        let tl = self.timeline().await?;
+        let mut out = vec![];
+        for x in times {
+            out.push(projects::render_frame(self.app(), &self.project, tl.clone(), *x, Some(height)).await?);
+        }
+        Ok(out)
+    }
+
+    async fn view_timeline(&self, i: TimelineFramesIn) -> Out {
+        if i.times.is_empty() || i.times.len() > 8 {
+            return Err(bad("give 1 to 8 times"));
+        }
+        let images = self.frames(&i.times, 480).await?.iter().map(jpeg).collect::<Result<_>>()?;
+        self.show(images, &i.times).await
+    }
+
+    pub async fn describe(&self, tl: &Timeline, from: f64, to: f64) -> Result<String> {
+        let names: HashMap<Uuid, String> =
+            self.media().await?.into_iter().map(|m| (m.uuid(), m.name)).collect();
+        let s = &tl.settings;
+        let mut out =
+            format!("Canvas {}x{} at {:.3} fps, length {} s\n", s.width, s.height, s.fps(), t(tl.duration()));
+        let mut shown = 0;
+        for track in &tl.tracks {
+            out += &format!(
+                "Track {} \"{}\" {:?}{}{}{} volume {} dB, {} clips\n",
+                track.id,
+                track.name,
+                track.kind,
+                if track.muted { " muted" } else { "" },
+                if track.hidden { " hidden" } else { "" },
+                if track.locked { " locked" } else { "" },
+                track.volume_db,
+                track.clips.len()
+            );
+            for c in track.clips.iter().filter(|c| c.end() > from && c.start < to) {
+                shown += 1;
+                if shown > 400 {
+                    return Ok(out + "... more clips; request a smaller range\n");
+                }
+                let what = match &c.content {
+                    Content::Media { media_id, speed, .. } => {
+                        let (a, b) = c.source_range().unwrap_or_default();
+                        format!(
+                            "{media_id} \"{}\" source {}-{} speed {speed}",
+                            names.get(media_id).map_or("?", |n| n),
+                            t(a),
+                            t(b)
+                        )
+                    }
+                    Content::Text { text, .. } if self.text_allowed => format!("text {text:?}"),
+                    Content::Text { .. } => "text".into(),
+                    Content::Solid { color } => format!("solid {color}"),
+                };
+                out += &format!(
+                    "  {} {}-{} {what}{}{}{}\n",
+                    c.id,
+                    t(c.start),
+                    t(c.end()),
+                    c.transition_in.as_ref().map_or(String::new(), |x| format!(
+                        " transition {:?} {}",
+                        x.kind,
+                        t(x.duration)
+                    )),
+                    if c.audio.muted { " sound off" } else { "" },
+                    if c.keyframes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" animated {:?}", c.keyframes.keys().collect::<Vec<_>>())
+                    }
+                );
+            }
+        }
+        for m in &tl.markers {
+            out += &format!("Marker {} {} {:?}\n", m.id, t(m.time), m.label);
+        }
+        Ok(out)
+    }
+
+    // --- editing -------------------------------------------------------------------------------
+
+    /// The track that carries the story: the lowest unlocked video track.
+    fn main_track(tl: &Timeline) -> Result<&Track> {
+        tl.tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video && !t.locked)
+            .ok_or_else(|| bad("there is no unlocked video track"))
+    }
+
+    async fn segments(
+        &self,
+        tl: &Timeline,
+        track: &str,
+        list: &[Segment],
+        transition: &Option<Transition>,
+        mut at: f64,
+    ) -> Result<Vec<Command>> {
+        if list.is_empty() || list.len() > 2000 {
+            return Err(bad("give 1 to 2000 segments"));
+        }
+        let mut out = vec![];
+        for (n, s) in list.iter().enumerate() {
+            let m = self.medium(&s.media_id).await?;
+            let i = &m.probe.info;
+            let end = if i.kind == MediaKind::Image { s.end } else { s.end.min(i.duration) };
+            if !(s.start >= 0.0 && end > s.start) {
+                return Err(bad(format!("segment {} is outside its source (0-{} s)", n + 1, t(i.duration))));
+            }
+            let id = derived_id("c", &format!("{track}{n}{}{}{at}", s.media_id, s.start));
+            // The same length calculation as the command itself, so clips stay adjacent.
+            let frames = ((end - s.start) * tl.settings.fps() + 1e-3).floor().max(1.0) as i64;
+            out.push(Command::AddMedia {
+                track_id: track.into(),
+                media_id: m.uuid(),
+                start: Some(at),
+                source_in: s.start,
+                source_out: Some(end),
+                mode: PlaceMode::Overwrite,
+                id: Some(id.clone()),
+            });
+            let length = tl.settings.seconds(frames);
+            if let (Some(tr), true) = (transition, n > 0) {
+                out.push(Command::SetTransition {
+                    clip_id: id,
+                    transition: Some(Transition { kind: tr.kind, duration: tr.duration.min(length) }),
+                });
+            }
+            at += length;
+        }
+        Ok(out)
+    }
+
+    async fn montage(&self, i: MontageIn) -> Out {
+        let tl = self.timeline().await?;
+        let track = Self::main_track(&tl)?;
+        let mut c = vec![];
+        if i.replace && tl.duration() > 0.0 {
+            c.push(Command::DeleteRanges {
+                ranges: vec![TimeRange { start: 0.0, end: tl.duration() + 1.0 }],
+                ripple: true,
+                track_ids: None,
+            });
+        }
+        let at = if i.replace { 0.0 } else { track.end() };
+        c.extend(self.segments(&tl, &track.id, &i.segments, &i.transition, at).await?);
+        self.apply("Montage samengesteld", c).await
+    }
+
+    async fn remove_silences(&self, i: SilenceIn) -> Out {
+        if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&i.padding) {
+            return Err(bad("min_seconds must be 0.1-60 and padding 0-5"));
+        }
+        let tl = self.timeline().await?;
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let s = &tl.settings;
+        let n = s.frame(tl.duration()) as usize;
+        let (mut covered, mut loud) = (vec![false; n], vec![false; n]);
+        // Speech lives on the video tracks; music on audio tracks must not hide pauses.
+        let sound = |tr: &Track, c: &Clip| {
+            eval::track_audible(&tl, tr)
+                && !c.audio.muted
+                && c.media_id().and_then(|m| catalog.get(&m)).is_some_and(|m| m.has_audio)
+        };
+        let kind = if tl.clips().any(|(tr, c)| tr.kind == TrackKind::Video && sound(tr, c)) {
+            TrackKind::Video
+        } else {
+            TrackKind::Audio
+        };
+        let mut cache: HashMap<Uuid, Option<AudioAnalysis>> = HashMap::new();
+        for (tr, c) in tl.clips().filter(|(tr, c)| tr.kind == kind && sound(tr, c)) {
+            let _ = tr;
+            let id = c.media_id().unwrap_or_default();
+            if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(id) {
+                e.insert(self.analysis(&id.to_string(), "audio").await?);
+            }
+            let (a, b) = (s.frame(c.start) as usize, (s.frame(c.end()) as usize).min(n));
+            covered[a..b].fill(true);
+            let mut noisy = vec![true; b - a];
+            if let Some(an) = &cache[&id] {
+                for q in &an.silences {
+                    if let Some(r) = captions::source_to_timeline(c, q.start, q.end) {
+                        let (x, y) = (s.frame(r.start) as usize, (s.frame(r.end) as usize).min(b));
+                        noisy[x.max(a) - a..y.max(a) - a].fill(false);
+                    }
+                }
+            }
+            for (k, v) in noisy.into_iter().enumerate() {
+                loud[a + k] |= v;
+            }
+        }
+        let mut ranges = vec![];
+        let mut from = None;
+        for f in 0..=n {
+            let quiet = f < n && covered[f] && !loud[f];
+            match (quiet, from) {
+                (true, None) => from = Some(f),
+                (false, Some(a)) => {
+                    let (x, y) = (s.seconds(a as i64), s.seconds(f as i64));
+                    if y - x >= i.min_seconds {
+                        // No padding at the very start and end: there is nothing to breathe for.
+                        let start = if a == 0 { x } else { x + i.padding };
+                        let end = if f == n { y } else { y - i.padding };
+                        if end - start > 0.05 {
+                            ranges.push(TimeRange { start, end });
+                        }
+                    }
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        if ranges.is_empty() {
+            return say("There are no pauses of this length on the timeline.");
+        }
+        let label = format!("{} stiltes verwijderd", ranges.len());
+        self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
+    }
+
+    async fn remove_repeats(&self) -> Out {
+        let tl = self.timeline().await?;
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let mut ranges = vec![];
+        for c in captions::audible_clips(&tl, &catalog) {
+            let id = c.media_id().unwrap_or_default().to_string();
+            for r in self.analysis::<Vec<Repeat>>(&id, "speech_repeats").await?.unwrap_or_default() {
+                // Up to the start of the next attempt, so the pause in between goes too.
+                let end = if r.again.start - r.first.end < 3.0 { r.again.start - 0.05 } else { r.first.end };
+                // Only when the better take is still in the edit.
+                let kept = tl.clips().any(|(_, k)| {
+                    k.media_id() == c.media_id()
+                        && captions::source_to_timeline(k, r.again.start, r.again.end).is_some()
+                });
+                if kept {
+                    ranges.extend(captions::source_to_timeline(c, r.first.start, end));
+                }
+            }
+        }
+        if ranges.is_empty() {
+            return say("No repeated sentences found. This needs a transcript.");
+        }
+        let label = format!("{} herhalingen verwijderd", ranges.len());
+        self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
+    }
+
+    /// Transcripts of everything heard on the timeline, made when missing.
+    async fn transcripts(&self, tl: &Timeline) -> Result<HashMap<Uuid, Vec<Word>>> {
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let mut ids: Vec<Uuid> = captions::audible_clips(tl, &catalog).filter_map(Clip::media_id).collect();
+        ids.sort();
+        ids.dedup();
+        let mut out = HashMap::new();
+        for id in ids {
+            let key = id.to_string();
+            if self.analysis::<Value>(&key, "transcript").await?.is_none() {
+                let r = self.ensure(vec![key.clone()], vec![Stage::Transcript]).await?;
+                if let Some(e) = r[&key]["transcript"].as_str().and_then(|s| s.strip_prefix("unavailable: "))
+                {
+                    return Err(bad(format!("speech could not be transcribed: {e}")));
+                }
+            }
+            out.insert(id, media::words(self.app(), &key).await?);
+        }
+        Ok(out)
+    }
+
+    async fn caption_commands(&self, tl: &Timeline, style: &str) -> Result<Vec<Command>> {
+        let vertical = tl.settings.height > tl.settings.width;
+        let mut o = CaptionOptions::default();
+        let mut s = TextStyle::default();
+        let mut y = if vertical { 0.2 } else { 0.38 };
+        match style {
+            "clean" => {
+                s.size = if vertical { 58.0 } else { 46.0 };
+                s.outline_width = 3.0;
+                o.max_chars = if vertical { 32 } else { 60 };
+            }
+            "bold" | "karaoke" => {
+                (s.font, s.weight, s.uppercase) = ("Montserrat".into(), 900, true);
+                s.size = if vertical { 88.0 } else { 72.0 };
+                s.outline_width = 8.0;
+                s.animation = TextAnimation::Pop;
+                (o.max_chars, o.max_seconds) = (if vertical { 18 } else { 28 }, 2.0);
+                if style == "karaoke" {
+                    s.highlight_color = "#ffd23f".into();
+                }
+                y = if vertical { 0.18 } else { 0.34 };
+            }
+            _ => return Err(bad("style must be clean, bold or karaoke")),
+        }
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let cues = captions::captions_from_transcripts(tl, &catalog, &self.transcripts(tl).await?, &o);
+        if cues.is_empty() {
+            return Err(bad("no speech was found on the timeline"));
+        }
+        let track_id =
+            tl.tracks.iter().find(|t| t.kind == TrackKind::Subtitle && !t.locked).map(|t| t.id.clone());
+        Ok(vec![Command::AddCaptions { track_id, cues, style: Some(s), y: Some(y), replace: true }])
+    }
+
+    async fn captions(&self, i: CaptionsIn) -> Out {
+        let tl = self.timeline().await?;
+        let c = self.caption_commands(&tl, &i.style).await?;
+        self.apply("Ondertiteling toegevoegd", c).await
+    }
+
+    /// Horizontal position keyframes that keep the main face inside a narrower canvas.
+    async fn follow(&self, clip: &Clip, info: &MediaInfo, s: &Settings) -> Result<Option<Vec<Keyframe>>> {
+        let Some((a, b)) = clip.source_range() else { return Ok(None) };
+        let id = clip.media_id().unwrap_or_default().to_string();
+        let Some(d) = self.analysis::<Value>(&id, "detect").await? else { return Ok(None) };
+        let (cw, ch) = (s.width as f64, s.height as f64);
+        let width = info.width as f64 * (cw / info.width as f64).max(ch / info.height as f64) / cw;
+        let room = (width - 1.0) / 2.0;
+        if room < 0.01 {
+            return Ok(None);
+        }
+        let step = 1.0 / d["fps"].as_f64().unwrap_or(1.0);
+        let mut last: Option<f64> = None;
+        let mut points: Vec<(f64, f64)> = vec![];
+        for f in d["faces"].as_array().into_iter().flatten() {
+            let time = f["time"].as_f64().unwrap_or(-1.0);
+            if time < a - step || time > b + step {
+                continue;
+            }
+            // The largest face, with a preference for the one already in view.
+            let best = f["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| {
+                    let v = |i: usize| x["box"][i].as_f64();
+                    let (x0, w, h) = (v(0)?, v(2)?, v(3)?);
+                    let c = x0 + w / 2.0;
+                    let near = last.map_or(0.0, |l| (c - l).abs());
+                    Some((w * h / (1.0 + 4.0 * near), c))
+                })
+                .max_by(|p, q| p.0.total_cmp(&q.0));
+            if let Some((_, c)) = best {
+                last = Some(c);
+                points.push((
+                    ((time - a) / clip.speed()).clamp(0.0, clip.duration),
+                    ((0.5 - c) * width).clamp(-room, room),
+                ));
+            }
+        }
+        let Some(first) = points.first() else { return Ok(None) };
+        // Hold still until the face has really moved, then glide; constant tracking is tiring.
+        let mut keys = vec![Keyframe { time: 0.0, value: first.1, easing: Easing::Linear }];
+        for (time, x) in points {
+            let prev = keys.last().map_or(0.0, |k| k.value);
+            if (x - prev).abs() > 0.12 {
+                let from = (time - 0.4).max(keys.last().map_or(0.0, |k| k.time) + 0.02);
+                let to = time.max(from + 0.05);
+                keys.push(Keyframe { time: from, value: prev, easing: Easing::EaseInOut });
+                keys.push(Keyframe { time: to, value: x, easing: Easing::Linear });
+            }
+        }
+        Ok(Some(keys))
+    }
+
+    async fn reframe_commands(&self, tl: &Timeline, i: &ReframeIn) -> Result<Vec<Command>> {
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let mut s = tl.settings.clone();
+        (s.width, s.height) = (i.width, i.height);
+        let mut c = vec![Command::SetSettings {
+            width: Some(i.width),
+            height: Some(i.height),
+            fps_num: None,
+            fps_den: None,
+            background: None,
+            master_volume_db: None,
+        }];
+        let clips: Vec<&Clip> = tl
+            .clips()
+            .filter(|(t, c)| t.kind == TrackKind::Video && !t.locked && c.media_id().is_some())
+            .map(|(_, c)| c)
+            .collect();
+        if clips.is_empty() {
+            return Ok(c);
+        }
+        c.push(Command::UpdateClips {
+            clip_ids: clips.iter().map(|c| c.id.clone()).collect(),
+            patch: json!({"transform": {"fit": "cover", "x": 0.0, "y": 0.0}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        });
+        for clip in clips {
+            let info = &catalog[&clip.media_id().unwrap_or_default()];
+            let keys = if i.follow_faces { self.follow(clip, info, &s).await? } else { None };
+            c.push(Command::SetKeyframes {
+                clip_id: clip.id.clone(),
+                property: "x".into(),
+                keyframes: keys.unwrap_or_default(),
+            });
+        }
+        Ok(c)
+    }
+
+    async fn reframe(&self, i: ReframeIn) -> Out {
+        let tl = self.timeline().await?;
+        if i.follow_faces {
+            self.detect_faces(&tl).await?;
+        }
+        let c = self.reframe_commands(&tl, &i).await?;
+        self.apply(&format!("Formaat {}×{}", i.width, i.height), c).await
+    }
+
+    /// Face detection is optional; without it the picture stays centred.
+    async fn detect_faces(&self, tl: &Timeline) -> Result<()> {
+        let ids: Vec<String> = tl.media_ids().iter().map(|m| m.to_string()).collect();
+        if !ids.is_empty() {
+            self.ensure(ids, vec![Stage::Detect]).await?;
+        }
+        Ok(())
+    }
+
+    async fn enhance(&self, i: EnhanceIn) -> Out {
+        let tl = self.timeline().await?;
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let ids = match i.clip_ids {
+            Some(ids) => ids,
+            None => {
+                let on = |kind: TrackKind| -> Vec<String> {
+                    tl.clips()
+                        .filter(|(t, c)| {
+                            t.kind == kind
+                                && !t.locked
+                                && !c.audio.muted
+                                && c.media_id().and_then(|m| catalog.get(&m)).is_some_and(|m| m.has_audio)
+                        })
+                        .map(|(_, c)| c.id.clone())
+                        .collect()
+                };
+                let v = on(TrackKind::Video);
+                if v.is_empty() {
+                    on(TrackKind::Audio)
+                } else {
+                    v
+                }
+            }
+        };
+        if ids.is_empty() {
+            return Err(bad("there are no clips with sound"));
+        }
+        let patch = json!({"audio": {"processing": {"denoise": i.denoise, "voice_enhance": i.voice_enhance, "normalize": i.normalize}}});
+        self.apply(
+            "Geluid verbeterd",
+            vec![Command::UpdateClips {
+                clip_ids: ids,
+                patch: patch.as_object().cloned().unwrap_or_default(),
+            }],
+        )
+        .await
+    }
+
+    async fn duck(&self, i: DuckIn) -> Out {
+        if !(1.0..=60.0).contains(&i.reduction_db) {
+            return Err(bad("reduction_db must be 1-60"));
+        }
+        let tl = self.timeline().await?;
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let music = tl
+            .tracks
+            .iter()
+            .find(|t| t.id == i.track_id && t.kind == TrackKind::Audio)
+            .ok_or_else(|| bad("choose an audio track"))?;
+        let own: Vec<&str> = music.clips.iter().map(|c| c.id.as_str()).collect();
+        // Speech = everything in the other clips that is not silent.
+        let mut speech: Vec<(f64, f64)> = vec![];
+        for c in captions::audible_clips(&tl, &catalog).filter(|c| !own.contains(&c.id.as_str())) {
+            let Some(a) = self
+                .analysis::<AudioAnalysis>(&c.media_id().unwrap_or_default().to_string(), "audio")
+                .await?
+            else {
+                continue;
+            };
+            let mut at = c.start;
+            for q in a.silences.iter().filter_map(|q| captions::source_to_timeline(c, q.start, q.end)) {
+                if q.start > at {
+                    speech.push((at, q.start));
+                }
+                at = q.end;
+            }
+            if c.end() > at {
+                speech.push((at, c.end()));
+            }
+        }
+        speech.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = vec![];
+        for s in speech {
+            match merged.last_mut() {
+                // Bridges short pauses, so the music does not pump.
+                Some(l) if s.0 - l.1 < 1.2 => l.1 = l.1.max(s.1),
+                _ => merged.push(s),
+            }
+        }
+        let mut c = vec![];
+        for clip in &music.clips {
+            let base = clip.audio.volume_db;
+            let low = (base - i.reduction_db).max(-60.0);
+            let mut keys: Vec<Keyframe> = vec![];
+            let mut push = |time: f64, value: f64| {
+                let time = (time - clip.start).clamp(0.0, clip.duration);
+                if keys.last().is_none_or(|k| time > k.time + 0.001) {
+                    keys.push(Keyframe { time, value, easing: Easing::Linear });
+                } else if let Some(k) = keys.last_mut() {
+                    k.value = value;
+                }
+            };
+            push(clip.start, base);
+            for (a, b) in merged.iter().filter(|s| s.1 > clip.start && s.0 < clip.end()) {
+                push(a - 0.3, base);
+                push(*a, low);
+                push(*b, low);
+                push(b + 0.5, base);
+            }
+            c.push(Command::SetKeyframes {
+                clip_id: clip.id.clone(),
+                property: "volume_db".into(),
+                keyframes: keys,
+            });
+        }
+        if c.is_empty() || merged.is_empty() {
+            return Err(bad("there is no music or no speech to work with"));
+        }
+        self.apply("Muziek zachter onder spraak", c).await
+    }
+
+    async fn zoom(&self, i: ZoomIn) -> Out {
+        if !(0.05..=0.5).contains(&i.strength) {
+            return Err(bad("strength must be 0.05-0.5"));
+        }
+        let tl = self.timeline().await?;
+        self.detect_faces(&tl).await?;
+        let track = Self::main_track(&tl)?;
+        let mut c = vec![];
+        for clip in track
+            .clips
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|c| c.media_id().is_some() && !c.keyframes.contains_key("x"))
+        {
+            let (a, b) = clip.source_range().unwrap_or_default();
+            let d = self
+                .analysis::<Value>(&clip.media_id().unwrap_or_default().to_string(), "detect")
+                .await?
+                .unwrap_or_default();
+            let centers: Vec<(f64, f64)> = d["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["time"].as_f64().is_some_and(|t| t >= a && t <= b))
+                .filter_map(|f| {
+                    let v = |i: usize| f["faces"][0]["box"][i].as_f64();
+                    Some((v(0)? + v(2)? / 2.0, v(1)? + v(3)? / 2.0))
+                })
+                .collect();
+            let n = centers.len().max(1) as f64;
+            let (fx, fy) = if centers.is_empty() {
+                (0.5, 0.5)
+            } else {
+                (centers.iter().map(|c| c.0).sum::<f64>() / n, centers.iter().map(|c| c.1).sum::<f64>() / n)
+            };
+            // Move towards the face, but never so far that the edge of the picture shows.
+            let z = i.strength;
+            let off = |f: f64| ((0.5 - f) * z).clamp(-z / 2.0, z / 2.0);
+            let scale = clip.transform.scale * (1.0 + z);
+            c.push(Command::UpdateClips {
+                clip_ids: vec![clip.id.clone()],
+                patch: json!({"transform": {"scale": scale, "x": off(fx), "y": off(fy)}})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+        if c.is_empty() {
+            return Err(bad("this needs at least two clips on the main track"));
+        }
+        self.apply("Ingezoomd op afwisselende clips", c).await
+    }
+
+    async fn short(&self, i: ShortIn) -> Out {
+        if self.draft.is_some() {
+            return Err(bad("separate videos can only be made in assisted or autopilot mode"));
+        }
+        let base = self.timeline().await?;
+        let mut tl = Timeline::new(
+            base.settings.width,
+            base.settings.height,
+            base.settings.fps_num,
+            base.settings.fps_den,
+        );
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let track = tl.tracks[0].id.clone();
+        tl = apply_all(&tl, &self.segments(&tl, &track, &i.segments, &None, 0.0).await?, &catalog)?;
+        if i.follow_faces {
+            self.detect_faces(&tl).await?;
+        }
+        let r = ReframeIn { width: i.width, height: i.height, follow_faces: i.follow_faces };
+        tl = apply_all(&tl, &self.reframe_commands(&tl, &r).await?, &catalog)?;
+        let mut note = String::new();
+        if i.captions != "none" {
+            match self.caption_commands(&tl, &i.captions).await {
+                Ok(c) => tl = apply_all(&tl, &c, &catalog)?,
+                // A short without speech is still a valid short.
+                Err(e) => note = format!(" Without captions: {e}."),
+            }
+        }
+        let seconds = tl.duration();
+        let p =
+            projects::create_from(self.app(), self.user(), &self.project, &i.title, tl, Actor::Ai).await?;
+        self.created.lock().unwrap().push(json!({"id": p.id, "name": p.name, "duration": seconds}));
+        say(format!("Created project \"{}\" of {} s.{note}", p.name, t(seconds)))
+    }
+
+    /// Best moments over all footage: (media id, highlight), best first.
+    async fn all_best(&self, count: usize, seconds: f64) -> Result<Vec<(String, highlights::Highlight)>> {
+        let media: Vec<Media> =
+            self.media().await?.into_iter().filter(|m| m.probe.info.kind == MediaKind::Video).collect();
+        if media.is_empty() {
+            return Err(bad("the project has no video"));
+        }
+        // The transcript improves the choice but is not required.
+        self.ensure(media.iter().map(|m| m.id.clone()).collect(), vec![Stage::Visual, Stage::Transcript])
+            .await?;
+        let mut all = vec![];
+        for m in &media {
+            all.extend(self.best(m, count, seconds).await?.into_iter().map(|h| (m.id.clone(), h)));
+        }
+        all.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+        all.truncate(count);
+        Ok(all)
+    }
+
+    async fn make_shorts(&self, i: MakeShortsIn) -> Out {
+        if !(1..=20).contains(&i.count) || !(3.0..=180.0).contains(&i.seconds) {
+            return Err(bad("count must be 1-20 and seconds 3-180"));
+        }
+        let mut report = String::new();
+        let name = projects::load(self.app(), self.user(), &self.project).await?.name;
+        for (n, (id, h)) in self.all_best(i.count, i.seconds).await?.into_iter().enumerate() {
+            let words: Vec<&str> = h.transcript.split_whitespace().take(6).collect();
+            let title = if words.len() < 3 {
+                format!("{name} – short {}", n + 1)
+            } else {
+                format!("{} – {}…", n + 1, words.join(" "))
+            };
+            let s = ShortIn {
+                title,
+                segments: vec![Segment { media_id: id, start: h.start, end: h.end }],
+                width: 1080,
+                height: 1920,
+                captions: i.captions.clone(),
+                follow_faces: true,
+            };
+            report += &self.short(s).await?.text;
+            report.push('\n');
+        }
+        say(report)
+    }
+
+    async fn auto_highlights(&self, i: AutoHighlightsIn) -> Out {
+        if !(3.0..=36_000.0).contains(&i.target_seconds) || !(2.0..=600.0).contains(&i.moment_seconds) {
+            return Err(bad("target_seconds must be 3-36000 and moment_seconds 2-600"));
+        }
+        let moment = i.moment_seconds.min(i.target_seconds);
+        let count = (i.target_seconds / moment).round().max(1.0) as usize;
+        let mut best = self.all_best(count, moment).await?;
+        let order: Vec<String> = self.media().await?.into_iter().map(|m| m.id).collect();
+        best.sort_by(|a, b| {
+            let p = |x: &str| order.iter().position(|o| o == x);
+            p(&a.0).cmp(&p(&b.0)).then(a.1.start.total_cmp(&b.1.start))
+        });
+        // Snapping edges to pauses can make neighbours touch or overlap by a moment.
+        let mut segments: Vec<Segment> = vec![];
+        for (media_id, h) in best {
+            match segments.last_mut() {
+                Some(l) if l.media_id == media_id && h.start <= l.end => l.end = l.end.max(h.end),
+                _ => segments.push(Segment { media_id, start: h.start, end: h.end }),
+            }
+        }
+        self.montage(MontageIn { segments, transition: None, replace: true }).await
+    }
+
+    // --- checking ------------------------------------------------------------------------------
+
+    async fn check(&self, i: CheckIn) -> Out {
+        let tl = self.timeline().await?;
+        let total = tl.duration();
+        if total <= 0.0 {
+            return say("The timeline is empty.");
+        }
+        let half = 0.5 / tl.settings.fps();
+        let mut out = vec![format!("Length {} s.", t(total))];
+        if let Some(want) = i.target_seconds.filter(|w| *w > 0.0) {
+            let off = (total - want) / want * 100.0;
+            if off.abs() > 10.0 {
+                out.push(format!("PROBLEM: length differs {off:.0}% from the wanted {} s.", t(want)));
+            }
+        }
+        // Moments where nothing is visible on any video track.
+        let mut spans: Vec<(f64, f64)> = tl
+            .clips()
+            .filter(|(t, _)| t.kind == TrackKind::Video && !t.hidden)
+            .map(|(_, c)| (c.start, c.end()))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut at = 0.0;
+        for (a, b) in spans.iter().chain([&(total, total)]) {
+            if a - at > half {
+                out.push(format!("PROBLEM: empty picture from {} to {}.", t(at), t(*a)));
+            }
+            at = at.max(*b);
+        }
+        for (_, c) in tl.clips().filter(|(t, c)| t.kind == TrackKind::Video && c.duration < 0.25).take(20) {
+            out.push(format!("PROBLEM: clip {} at {} lasts only {} s.", c.id, t(c.start), t(c.duration)));
+        }
+        let cues = captions::timeline_cues(&tl);
+        for c in cues.iter().filter(|c| c.text.chars().count() as f64 / (c.end - c.start) > 30.0).take(10) {
+            out.push(format!("PROBLEM: caption at {} goes by too fast to read.", t(c.start)));
+        }
+        let n = 12.min((total / 0.5) as usize).max(1);
+        let times: Vec<f64> = (0..n).map(|k| total * (k as f64 + 0.5) / n as f64).collect();
+        let frames = self.frames(&times, 270).await?;
+        for (f, x) in frames.iter().zip(&times) {
+            let luma = f
+                .data
+                .chunks_exact(4)
+                .map(|p| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64)
+                .sum::<f64>()
+                / (f.w * f.h) as f64;
+            if luma < 6.0 {
+                out.push(format!("PROBLEM: the picture at {} is almost black.", t(*x)));
+            }
+        }
+        if total <= 3600.0 {
+            let processed = tasks::processed_for(self.app(), &self.project, &tl).await?;
+            let sources = media::sources(self.app(), &self.project).await?;
+            let copy = tl.clone();
+            let lufs = self
+                .h
+                .blocking(move |h| {
+                    let file = h.app.cfg.dir("tmp").join(format!("{}.mka", crate::new_id()));
+                    let r = audio::mixdown(
+                        &h.app.ffmpeg,
+                        &copy,
+                        &sources,
+                        &processed,
+                        (0.0, copy.duration()),
+                        None,
+                        &file,
+                        &Default::default(),
+                    )
+                    .and_then(|_| audio::measure_loudness(&h.app.ffmpeg, &file, ""));
+                    std::fs::remove_file(&file).ok();
+                    r
+                })
+                .await?;
+            out.push(if lufs <= -70.0 {
+                "PROBLEM: there is no sound.".into()
+            } else {
+                format!("Loudness {lufs:.1} LUFS.")
+            });
+        }
+        // A second opinion from the quality-control model, when the user set one up.
+        if settings::load(self.app(), self.user()).await?.models.contains_key(&Purpose::QualityControl) {
+            if let Some(ai) = settings::model(self.app(), self.user(), Purpose::QualityControl, false).await?
+            {
+                let mut parts = vec![Part::Text { text: format!(
+                    "You review a finished video edit. Findings of automatic checks:\n{}\n\nTimeline:\n{}\nList concrete problems a viewer would notice, with times, or say that it is good. Be brief.",
+                    out.join("\n"), self.describe(&tl, 0.0, f64::MAX).await?.chars().take(20_000).collect::<String>()) }];
+                if ai.local || ai.privacy.frames {
+                    for f in frames.iter().take(8) {
+                        parts.push(Part::Image { data: jpeg(f)? });
+                    }
+                }
+                let req = cutline_ai::Request {
+                    messages: vec![Message::User { parts }],
+                    max_tokens: 4000,
+                    ..Default::default()
+                };
+                match ai.client.chat(&req).await {
+                    Ok(r) => {
+                        settings::record_usage(self.app(), self.user(), Some(&self.h.task.id), &ai, &r.usage)
+                            .await;
+                        out.push(format!("Review: {}", r.text));
+                    }
+                    Err(e) => out.push(format!("The quality-control model could not be used: {e}")),
+                }
+            }
+        }
+        if !out.iter().any(|l| l.starts_with("PROBLEM")) {
+            out.push("No technical problems found.".into());
+        }
+        say(out.join("\n"))
+    }
+}
+
+fn jpeg(s: &cutline_media::compose::Sprite) -> Result<String> {
+    let rgb: Vec<u8> = s.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode(&rgb, s.w, s.h, image::ExtendedColorType::Rgb8)
+        .map_err(anyhow::Error::from)?;
+    Ok(STANDARD.encode(out))
+}
+
+/// "[12.3-15.8] S1: text" lines, one per sentence or pause.
+pub fn transcript_lines(words: &[Word], speakers: Option<&Value>) -> Vec<String> {
+    let who = |at: f64| {
+        speakers?["turns"].as_array()?.iter().find(|x| {
+            x["start"].as_f64().is_some_and(|s| s <= at) && x["end"].as_f64().is_some_and(|e| e >= at)
+        })?["speaker"]
+            .as_i64()
+    };
+    let mut out = vec![];
+    let mut current: Vec<&Word> = vec![];
+    for (i, w) in words.iter().enumerate() {
+        current.push(w);
+        let gap = words.get(i + 1).is_none_or(|n| n.start - w.end > 0.8);
+        if gap || w.text.ends_with(['.', '?', '!']) || current.len() >= 40 {
+            let text = current.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let speaker = who((current[0].start + w.end) / 2.0).map_or(String::new(), |s| format!(" S{s}:"));
+            out.push(format!("[{:.1}-{:.1}]{speaker} {text}", current[0].start, w.end));
+            current.clear();
+        }
+    }
+    out
+}
+
+// --- running a tool without a language model -----------------------------------------------------
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub edits: bool,
+}
+
+async fn list(_: Auth) -> Json<Vec<ToolInfo>> {
+    Json(
+        SPECS
+            .iter()
+            .map(|s| ToolInfo {
+                name: s.name.into(),
+                description: s.description.into(),
+                input_schema: (s.schema)(),
+                edits: s.edits,
+            })
+            .collect(),
+    )
+}
+
+async fn start(
+    State(app): State<App>,
+    a: Auth,
+    Path((id, tool)): Path<(String, String)>,
+    Json(input): Json<Value>,
+) -> Result<Json<Task>> {
+    projects::check_owner(&app, &a.user_id, &id).await?;
+    if !SPECS.iter().any(|s| s.name == tool) {
+        return Err(crate::error::missing("tool"));
+    }
+    Ok(Json(
+        tasks::create(
+            &app,
+            &a.user_id,
+            Some(&id),
+            None,
+            tasks::Kind::Tool,
+            json!({"tool": tool, "input": input}),
+        )
+        .await?,
+    ))
+}
+
+pub async fn run_task(h: &Handle) -> anyhow::Result<Done> {
+    let name = h.task.params["tool"].as_str().unwrap_or("").to_string();
+    let ctx = Ctx::new(h.clone(), h.task.project_id.clone().unwrap_or_default(), None);
+    let out = ctx.call(&name, h.task.params["input"].clone()).await;
+    if out.is_error {
+        anyhow::bail!("{}", out.text.trim_start_matches("Error: "));
+    }
+    let created = ctx.created.lock().unwrap().clone();
+    Ok(Done::Completed(
+        json!({"text": out.text, "projects": created, "exports": *ctx.exports.lock().unwrap()}),
+    ))
+}
+
+pub fn routes(api: Api) -> Api {
+    let t = "AI-opdrachten";
+    api.add::<Empty, Vec<ToolInfo>>(
+        "get",
+        "/tools",
+        Scope::Read,
+        t,
+        "Montagetools met hun invoerschema",
+        &[],
+        get(list),
+    )
+    .add::<Value, Task>(
+        "post",
+        "/projects/{id}/tools/{tool}",
+        Scope::Write,
+        t,
+        "Eén montagetool uitvoeren, zonder taalmodel",
+        &[],
+        post(start),
+    )
+}

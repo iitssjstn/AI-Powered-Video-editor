@@ -1,11 +1,10 @@
-use crate::proc::{safe_input, Tools};
+use crate::proc::{command, safe_input, Tools};
 use anyhow::{bail, Context, Result};
 use cutline_core::{MediaInfo, MediaKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Probe {
@@ -30,7 +29,7 @@ fn rational(s: &str) -> Option<(u32, u32)> {
 }
 
 pub fn probe(tools: &Tools, path: &Path) -> Result<Probe> {
-    let out = Command::new(&tools.ffprobe)
+    let out = command(&tools.ffprobe, false)
         .args(["-v", "error", "-of", "json", "-show_format", "-show_streams"])
         .args(safe_input())
         .arg(path)

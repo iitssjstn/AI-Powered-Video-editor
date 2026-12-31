@@ -198,11 +198,20 @@ pub fn apply_all(tl: &Timeline, commands: &[Command], media: &Catalog) -> Result
     Ok(next)
 }
 
-/// Snap every clip to whole frames and keep tracks sorted.
+/// Snap every clip to whole frames, keep tracks sorted and derived ids unique.
 fn normalize(tl: &mut Timeline) {
     let s = tl.settings.clone();
+    let mut seen = std::collections::HashSet::new();
+    for track in &mut tl.tracks {
+        while track.id.starts_with("t_") && !seen.insert(track.id.clone()) {
+            track.id = derived_id("t", &format!("{}'", track.id));
+        }
+    }
     for track in &mut tl.tracks {
         for c in &mut track.clips {
+            while c.id.starts_with("c_") && !seen.insert(c.id.clone()) {
+                c.id = derived_id("c", &format!("{}'", c.id));
+            }
             let (a, b) = (s.frame(c.start), s.frame(c.end()));
             c.start = s.seconds(a);
             c.duration = s.seconds(b - a);
@@ -247,7 +256,7 @@ fn carve(track: &mut Track, start: f64, end: f64, eps: f64) {
         if clip.end() > end + eps {
             let mut right = clip.slice(end - clip.start, clip.duration);
             if keep_left {
-                right.id = new_clip_id();
+                right.id = derived_id("c", &format!("{}/{end:.4}", right.id));
             }
             out.push(right);
         }
@@ -282,7 +291,7 @@ fn split_at(track: &mut Track, i: usize, time: f64) {
     let clip = track.clips[i].clone();
     let at = time - clip.start;
     let mut right = clip.slice(at, clip.duration);
-    right.id = new_clip_id();
+    right.id = derived_id("c", &format!("{}/{time:.4}", right.id));
     track.clips[i] = clip.slice(0.0, at);
     track.clips.insert(i + 1, right);
 }
@@ -316,9 +325,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
         Command::AddTrack { kind, name, index, id } => {
             let n = tl.tracks.iter().filter(|t| t.kind == kind).count() + 1;
             let mut track = Track::new(kind, name.unwrap_or_else(|| format!("{kind:?} {n}")));
-            if let Some(id) = id {
-                track.id = id;
-            }
+            track.id = id.unwrap_or_else(|| derived_id("t", &format!("{kind:?}{n}{}", track.name)));
             let at = index.unwrap_or(tl.tracks.len()).min(tl.tracks.len());
             tl.tracks.insert(at, track);
         }
@@ -368,9 +375,8 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             let at = settings.snap(start.unwrap_or_else(|| track.end()));
             let content = Content::Media { media_id, source_in, speed: 1.0 };
             let mut clip = Clip::new(content, at, settings.seconds(frames));
-            if let Some(id) = id {
-                clip.id = id;
-            }
+            clip.id = id
+                .unwrap_or_else(|| derived_id("c", &format!("{}{media_id}{source_in:.4}{at:.4}", track.id)));
             place(track, clip, mode, half_frame);
         }
         Command::AddClip { track_id, clip, mode } => {
@@ -553,6 +559,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 return invalid("clip has no sound to detach");
             }
             let mut sound = Clip::new(clip.content.clone(), clip.start, clip.duration);
+            sound.id = derived_id("c", &format!("{}/audio", clip.id));
             sound.name = clip.name.clone();
             sound.audio = clip.audio.clone();
             for p in ["volume_db", "pan"] {
@@ -572,7 +579,9 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 Some(id) => id,
                 None => {
                     let n = tl.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count() + 1;
-                    tl.tracks.push(Track::new(TrackKind::Audio, format!("Audio {n}")));
+                    let mut t = Track::new(TrackKind::Audio, format!("Audio {n}"));
+                    t.id = derived_id("t", &format!("audio{n}"));
+                    tl.tracks.push(t);
                     tl.tracks.last().unwrap().id.clone()
                 }
             };
@@ -634,7 +643,9 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 Some(id) => id,
                 None => {
                     let n = tl.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).count() + 1;
-                    tl.tracks.push(Track::new(TrackKind::Subtitle, format!("Ondertiteling {n}")));
+                    let mut t = Track::new(TrackKind::Subtitle, format!("Ondertiteling {n}"));
+                    t.id = derived_id("t", &format!("subtitle{n}"));
+                    tl.tracks.push(t);
                     tl.tracks.last().unwrap().id.clone()
                 }
             };
@@ -653,6 +664,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 }
                 let content = Content::Text { text: cue.text, style: style.clone(), words: cue.words };
                 let mut clip = Clip::new(content, start, end - start);
+                clip.id = derived_id("c", &format!("{}{start:.4}", track.id));
                 clip.transform.y = y.unwrap_or(0.36);
                 place(track, clip, PlaceMode::Overwrite, half_frame);
             }

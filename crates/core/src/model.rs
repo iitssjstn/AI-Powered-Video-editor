@@ -368,6 +368,14 @@ fn short_id(prefix: &str) -> String {
     format!("{prefix}_{}", &Uuid::new_v4().simple().to_string()[..10])
 }
 
+/// Stable id for something a command creates. Applying the same commands to the same timeline
+/// always gives the same ids, so later commands can refer to the results of earlier ones.
+pub fn derived_id(prefix: &str, seed: &str) -> String {
+    let hash =
+        seed.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{prefix}_{:010x}", hash & 0xff_ffff_ffff)
+}
+
 pub fn new_clip_id() -> String {
     short_id("c")
 }

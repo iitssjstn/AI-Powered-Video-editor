@@ -23,7 +23,7 @@ struct Fixture {
 }
 
 fn tools() -> Tools {
-    Tools { threads: 2, nice: 0, ..Default::default() }
+    Tools { threads: 2, background: false, ..Default::default() }
 }
 
 fn ff(args: &[&str]) {

@@ -20,13 +20,13 @@ pub struct Tools {
     pub ffprobe: PathBuf,
     /// Threads per FFmpeg process; 0 lets FFmpeg decide.
     pub threads: usize,
-    /// Unix niceness for background work so the editor stays responsive.
-    pub nice: i32,
+    /// Run at low priority so the editor stays responsive.
+    pub background: bool,
 }
 
 impl Default for Tools {
     fn default() -> Self {
-        Self { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into(), threads: 0, nice: 10 }
+        Self { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into(), threads: 0, background: true }
     }
 }
 
@@ -105,15 +105,30 @@ impl Drop for Process {
     }
 }
 
+/// A command that never opens a console window. `background` lowers its priority.
+pub fn command(program: &std::path::Path, background: bool) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut c = Command::new(program);
+        c.creation_flags(CREATE_NO_WINDOW | if background { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
+        c
+    }
+    #[cfg(not(windows))]
+    if background {
+        let mut c = Command::new("nice");
+        c.args(["-n", "10"]).arg(program);
+        c
+    } else {
+        Command::new(program)
+    }
+}
+
 impl Tools {
     pub fn command(&self) -> Command {
-        let mut c = if cfg!(unix) && self.nice > 0 {
-            let mut c = Command::new("nice");
-            c.arg("-n").arg(self.nice.to_string()).arg(&self.ffmpeg);
-            c
-        } else {
-            Command::new(&self.ffmpeg)
-        };
+        let mut c = command(&self.ffmpeg, self.background);
         c.args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error"]);
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         c
@@ -184,7 +199,7 @@ impl Tools {
 
     /// Runs and returns stderr at info level, for filters that print measurements.
     pub fn measure(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new(&self.ffmpeg)
+        let out = command(&self.ffmpeg, self.background)
             .args(["-hide_banner", "-nostdin", "-loglevel", "info", "-nostats"])
             .args(args)
             .stdin(Stdio::null())
