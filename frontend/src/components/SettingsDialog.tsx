@@ -23,7 +23,7 @@ const PURPOSES: Record<Purpose, [string, string]> = {
   video_analysis: ["Videoanalyse", "Scènes beschrijven."],
   image_recognition: ["Beeldherkenning", "Losse beelden bekijken tijdens de montage."],
   audio_analysis: ["Audioanalyse", "Belangrijke gespreksmomenten vinden."],
-  transcription: ["Transcriptie", "Leeg: Whisper op deze computer."],
+  transcription: ["Transcriptie", "Laat dit op Lokaal staan: gratis, en je geluid blijft op deze computer. De meeste providers kunnen dit niet."],
   quality_control: ["Kwaliteitscontrole", "Het eindresultaat beoordelen. Leeg: alleen technische controles."],
 };
 
@@ -118,7 +118,7 @@ function ModelPicker({ purpose, providers, reload }: { purpose: Purpose; provide
       >
         <option value="">{purpose === "transcription" ? "Lokaal" : "Niet ingesteld"}</option>
         {providers
-          .filter((x) => purpose !== "transcription" || !["anthropic", "gemini"].includes(x.kind))
+          .filter((x) => purpose !== "transcription" || !["anthropic", "gemini", "openrouter", "nvidia"].includes(x.kind) || x.id === provider)
           .map((x) => (
             <option key={x.id} value={x.id}>
               {x.name}

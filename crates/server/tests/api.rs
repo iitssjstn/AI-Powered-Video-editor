@@ -668,6 +668,49 @@ async fn privacy_settings_are_enforced() {
     }
 }
 
+/// Someone picked a chat model for speech recognition: not allowed at first, then allowed but
+/// unable to do it. Either way the computer's own speech recognition does the work.
+#[tokio::test]
+async fn speech_recognition_falls_back_to_this_computer() {
+    let dir = scratch("speech");
+    let stub = dir.join("worker.py");
+    let code = r#"
+import json, sys
+a = sys.argv
+r = {"language": "nl", "words": [{"text": "Hallo", "start": 0.2, "end": 0.6}]} if a[1] == "transcribe" else {}
+open(a[a.index("--output") + 1], "w").write(json.dumps(r))
+"#;
+    std::fs::write(&stub, code).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let s = boot(&dir.join("data"), |c| c.worker = vec![python.into(), stub.to_string_lossy().into_owned()])
+        .await;
+    s.ok("POST", "/auth/setup", json!({"email": "a@example.com", "password": "correct horse battery"})).await;
+    let (_, media) = s.project().await;
+    let provider =
+        s.ok("POST", "/providers", json!({"name": "Extern", "kind": "nvidia", "api_key": "nvapi-x"})).await;
+    let mut set = s.get("/settings").await;
+    set["models"] = json!({"transcription": {"provider_id": provider["id"], "model": "chat"}});
+    let run = || async {
+        let request = json!({"media_ids": [media], "stages": ["transcript"], "force": true});
+        let t = s.wait(&s.ok("POST", "/media/analyze", request).await).await;
+        assert_eq!(t["result"][&media]["transcript"], "done", "{t}");
+        assert_eq!(s.get(&format!("/media/{media}/analysis/transcript")).await["words"][0]["text"], "Hallo");
+    };
+    for change in [json!({"audio": false}), json!({"audio": true, "local_only": true})] {
+        for (k, v) in change.as_object().unwrap() {
+            set["privacy"][k] = v.clone();
+        }
+        s.ok("PUT", "/settings", set.clone()).await;
+        run().await;
+    }
+    // Allowed, but this provider only does chat.
+    let (url, _) = model(vec![]).await;
+    let local = s.ok("POST", "/providers", json!({"name": "Chat", "kind": "custom", "base_url": url})).await;
+    set["models"]["transcription"]["provider_id"] = local["id"].clone();
+    s.ok("PUT", "/settings", set).await;
+    run().await;
+}
+
 #[tokio::test]
 async fn interrupted_exports_continue_after_restart() {
     let dir = scratch("restart");
