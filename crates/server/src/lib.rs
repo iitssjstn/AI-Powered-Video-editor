@@ -11,6 +11,7 @@ pub mod media;
 pub mod projects;
 pub mod routes;
 pub mod settings;
+pub mod style;
 pub mod tasks;
 pub mod tools;
 pub mod webhooks;

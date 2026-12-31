@@ -2,7 +2,9 @@
 
 use cutline_core::Word;
 use cutline_media::analyze::{summarize_audio, AudioAnalysis, Span};
-use cutline_media::speech::*;
+use cutline_media::speech::{fit as speech_fit, *};
+
+const ROOM: (f64, f64) = (cutline_core::taste::BEFORE, cutline_core::taste::AFTER);
 
 /// Loudness from (seconds, dB) pieces, 20 values per second.
 fn sound(pieces: &[(f64, i8)]) -> AudioAnalysis {
@@ -48,7 +50,7 @@ fn chosen_parts_keep_their_words_whole() {
         word("door.", 4.3, 5.0),
     ];
     let p = pauses(&a, &words);
-    let fit = |start, end| fit(&Span { start, end }, 6.0, &p, &words);
+    let fit = |start, end| fit(&Span { start, end }, 6.0, &p, &words, ROOM);
     // Ending exactly where the transcript says, or halfway the last word: heard to the end.
     for end in [2.3, 1.9, 2.5] {
         assert!(near(&fit(0.5, end), 0.35, 2.95), "{end}: {:?}", fit(0.5, end));
@@ -59,6 +61,9 @@ fn chosen_parts_keep_their_words_whole() {
     // Between words without a pause only a little can be added.
     assert!(near(&fit(0.9, 2.3), 0.86, 2.95), "{:?}", fit(0.9, 2.3));
     assert!(near(&fit(0.5, 0.8), 0.35, 0.84), "{:?}", fit(0.5, 0.8));
+    // Someone who likes more room gets it, but never at the cost of the next word.
+    let wide = |start, end| speech_fit(&Span { start, end }, 6.0, &p, &words, (0.3, 0.6));
+    assert!(near(&wide(0.5, 2.3), 0.2, 3.3) && near(&wide(0.5, 0.8), 0.2, 0.84), "{:?}", wide(0.5, 2.3));
     // Never outside the file.
     assert!(fit(0.0, 6.0).end <= 6.0 && fit(4.0, 5.0).start >= 3.8);
 }
@@ -67,7 +72,7 @@ fn chosen_parts_keep_their_words_whole() {
 fn without_a_transcript_the_sound_decides() {
     let a = sound(&[(3.0, -20), (1.0, -62), (3.0, -20), (1.0, -62), (3.0, -20)]);
     let p = pauses(&a, &[]);
-    let fit = |start, end| fit(&Span { start, end }, 11.0, &p, &[]);
+    let fit = |start, end| fit(&Span { start, end }, 11.0, &p, &[], ROOM);
     assert!(near(&fit(4.0, 6.5), 3.85, 7.25), "{:?}", fit(4.0, 6.5));
     assert!(near(&fit(4.3, 7.0), 3.85, 7.25), "{:?}", fit(4.3, 7.0));
     // Nothing nearby: the choice stands.

@@ -8,6 +8,7 @@ use crate::error::{bad, Result};
 use crate::media::{self, Media, Stage};
 use crate::projects::{self, Actor, EditRequest};
 use crate::settings::{self, Purpose};
+use crate::style::{self, Style};
 use crate::tasks::{self, Done, Handle, Task};
 use crate::App;
 use axum::extract::{Path, State};
@@ -16,9 +17,10 @@ use axum::Json;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cutline_ai::agent::{ToolOutput, Toolbox};
 use cutline_ai::{Message, Part, ToolDef};
-use cutline_core::captions::{self, CaptionOptions};
+use cutline_core::captions;
 use cutline_core::command::TimeRange;
 use cutline_core::effects::Preset;
+use cutline_core::taste::Shape;
 use cutline_core::*;
 use cutline_media::analyze::{AudioAnalysis, Repeat, Span, VisualAnalysis};
 use cutline_media::render::ExportSettings;
@@ -81,6 +83,10 @@ pub struct Ctx {
     /// How much transcript fits in the first message.
     pub transcript_chars: usize,
     pub frames_allowed: bool,
+    /// What this user likes; decides everything that is not asked for.
+    pub style: Style,
+    /// What the user asked for, in small letters. Empty when a tool is used directly.
+    pub instruction: String,
 }
 
 type Out = Result<ToolOutput>;
@@ -243,7 +249,7 @@ struct VideoIn {
     transition: Option<Transition>,
     /// Cut out pauses.
     remove_silences: bool,
-    /// Shortest pause to remove, default 0.8.
+    /// Shortest pause to remove. Leave out unless asked: it follows the user's style, normally 0.8.
     silence_seconds: Option<f64>,
     /// Remove sentences that are said again right after.
     remove_repeats: bool,
@@ -265,18 +271,14 @@ struct VideoIn {
     target_seconds: Option<f64>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SilenceIn {
-    /// Shortest pause to remove.
-    min_seconds: f64,
-    /// Quiet time to keep on each side of a cut. By default 0.25 after speech and 0.15 before it.
+    /// Shortest pause to remove. Follows the user's style when left out, normally 0.8.
+    min_seconds: Option<f64>,
+    /// Quiet time to keep on each side of a cut. Follows the user's style when left out, normally
+    /// 0.25 after speech and 0.15 before it.
     padding: Option<f64>,
-}
-impl Default for SilenceIn {
-    fn default() -> Self {
-        Self { min_seconds: 0.8, padding: None }
-    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -330,16 +332,11 @@ fn twelve() -> f64 {
     12.0
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct ZoomIn {
-    /// Extra zoom on every other clip, 0.05-0.5.
-    strength: f64,
-}
-impl Default for ZoomIn {
-    fn default() -> Self {
-        Self { strength: 0.12 }
-    }
+    /// Extra zoom on every other clip, 0.05-0.5. Follows the user's style when left out.
+    strength: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -351,9 +348,8 @@ struct ShortIn {
     width: u32,
     #[serde(default = "h1920")]
     height: u32,
-    /// none, clean, bold or karaoke.
-    #[serde(default = "karaoke")]
-    captions: String,
+    /// none, clean, bold or karaoke. Follows the user's style when left out, normally karaoke.
+    captions: Option<String>,
     #[serde(default = "yes")]
     follow_faces: bool,
 }
@@ -363,20 +359,18 @@ fn w1080() -> u32 {
 fn h1920() -> u32 {
     1920
 }
-fn karaoke() -> String {
-    "karaoke".into()
-}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct MakeShortsIn {
     count: usize,
     seconds: f64,
-    captions: String,
+    /// none, clean, bold or karaoke. Follows the user's style when left out, normally karaoke.
+    captions: Option<String>,
 }
 impl Default for MakeShortsIn {
     fn default() -> Self {
-        Self { count: 3, seconds: 30.0, captions: karaoke() }
+        Self { count: 3, seconds: 30.0, captions: None }
     }
 }
 
@@ -400,6 +394,15 @@ impl Default for AutoHighlightsIn {
 struct CheckIn {
     /// Wanted length, to compare with.
     target_seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RememberIn {
+    /// One short, general sentence in the user's language, such as "Begin altijd met een grap".
+    rule: String,
+    /// Number of the rule in <style> that this one replaces.
+    replaces: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -440,7 +443,7 @@ fn schema<T: JsonSchema>() -> Value {
     v
 }
 
-const SPECS: [Spec; 26] = [
+const SPECS: [Spec; 27] = [
     Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
     Spec { name: "analyze_media", description: "Run analysis that is still missing and wait for it. Results are cached. Stages descriptions and moments use a language model and cost tokens.", schema: schema::<AnalyzeIn>, edits: false },
     Spec { name: "get_analysis", description: "Scenes, silences, people, objects, speakers, repeats, descriptions and important moments of one source, summarised.", schema: schema::<MediaIn>, edits: false },
@@ -481,6 +484,7 @@ const SPECS: [Spec; 26] = [
     Spec { name: "create_short", description: "Make a separate project, such as a vertical video, from source parts. The current timeline stays as it is.", schema: schema::<ShortIn>, edits: true },
     Spec { name: "make_shorts", description: "Automatically make several vertical videos from the best moments, each as a separate project.", schema: schema::<MakeShortsIn>, edits: true },
     Spec { name: "auto_highlights", description: "Automatically replace the timeline with the best moments in chronological order.", schema: schema::<AutoHighlightsIn>, edits: true },
+    Spec { name: "remember", description: "Save what this user always or never wants, for all next videos. Only for lasting wishes, never for this video alone. Call it together with your other tools.", schema: schema::<RememberIn>, edits: false },
     Spec { name: "start_export", description: "Export the project in the background. Only when the user asked for a file.", schema: schema::<ExportIn>, edits: true },
 ];
 
@@ -519,6 +523,11 @@ impl Toolbox for Ctx {
     }
 }
 
+/// Tells the model why a step was left out, and what to do when the user does want it this time.
+fn against(step: &str, tool: &str) -> String {
+    format!("Overgeslagen ({step}): volgens de stijl van de gebruiker niet. Vraagt de opdracht er wel om, gebruik dan {tool}.")
+}
+
 fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
     let v = if v.is_null() { json!({}) } else { v };
     serde_json::from_value(v).map_err(|e| bad(format!("ongeldige invoer: {e}")))
@@ -539,6 +548,8 @@ impl Ctx {
             text_allowed: true,
             transcript_chars: 90_000,
             frames_allowed: true,
+            style: Style::default(),
+            instruction: String::new(),
         }
     }
 
@@ -618,6 +629,11 @@ impl Ctx {
             "create_short" => self.short(parse(input)?).await,
             "make_shorts" => self.make_shorts(parse(input)?).await,
             "auto_highlights" => self.auto_highlights(parse(input)?).await,
+            "remember" => {
+                let i: RememberIn = parse(input)?;
+                let text = style::remember(self.app(), self.user(), &self.style, &i.rule, i.replaces).await?;
+                say(format!("Onthouden: {text}"))
+            }
             "start_export" => {
                 let i: ExportIn = parse(input)?;
                 let t = tasks::start_render(self.app(), self.user(), &self.project, i.settings).await?;
@@ -644,7 +660,8 @@ impl Ctx {
             self.suggestions.lock().unwrap().push(Suggestion { label: label.into(), commands });
         } else {
             let e = EditRequest { commands, base_revision: None, label: Some(label.into()) };
-            projects::edit(self.app(), self.user(), &self.project, Actor::Ai, e).await?;
+            let p = projects::edit(self.app(), self.user(), &self.project, Actor::Ai, e).await?;
+            self.sign(p.revision).await?;
         }
         let tl = self.timeline().await?;
         let clips = tl.clips().count();
@@ -653,6 +670,12 @@ impl Ctx {
             t(tl.duration()),
             t(before)
         ))
+    }
+
+    /// Notes who made a version and with which habits, so what the user does with it teaches
+    /// something.
+    async fn sign(&self, revision: i64) -> Result<()> {
+        projects::sign(self.app(), revision, &self.h.task.id, &self.style.taste).await
     }
 
     async fn media(&self) -> Result<Vec<Media>> {
@@ -1091,7 +1114,8 @@ impl Ctx {
                 if n + 1 == list.len() {
                     span.end = speech::finish(span.start, end, words).min(i.duration);
                 }
-                span = speech::fit(&span, i.duration, pauses, words);
+                let taste = &self.style.taste;
+                span = speech::fit(&span, i.duration, pauses, words, (taste.before, taste.after));
                 if let Some(p) = parts.last_mut().filter(|p| p.media == media && s.start >= p.asked - 0.3) {
                     if transition.is_none() && speech::continuous(p.span.end, span.start, words) {
                         p.span.end = p.span.end.max(span.end);
@@ -1148,10 +1172,60 @@ impl Ctx {
         }
         let at = if i.replace { 0.0 } else { track.end() };
         c.extend(self.segments(&tl, &track.id, &i.segments, &i.transition, at, i.exact).await?);
-        self.apply("Montage samengesteld", c).await
+        self.apply(projects::BUILT[0], c).await
     }
 
-    async fn edit_video(&self, i: VideoIn) -> Out {
+    /// Whether the user's own style forbids something the model wants, while the instruction says
+    /// nothing about it. Not every model keeps to the rules it is given.
+    fn against_style(&self, habit: &str, value: &str, about: &[&str]) -> bool {
+        self.mode.is_some()
+            && self.style.taste.rules.get(habit).is_some_and(|v| v == value)
+            && !about.iter().any(|word| self.instruction.contains(word))
+    }
+
+    /// Takes out of a request what the user never wants, and says so.
+    fn keep_to_style(&self, i: &mut VideoIn) -> Vec<String> {
+        let mut out = vec![];
+        let mut skip = |step: &str, tool: &str| out.push(against(step, tool));
+        let effects = ["effect", "glitch", "look", "filter"];
+        if i.zoom && self.against_style("zoom", "none", &["zoom"]) {
+            i.zoom = false;
+            skip("inzoomen", "auto_zoom");
+        }
+        if i.auto_effects.is_some() && self.against_style("effects", "none", &effects) {
+            i.auto_effects = None;
+            skip("automatische effecten", "auto_effects");
+        }
+        let taste = &self.style.taste;
+        let named = |p: &Preset| {
+            let name = json!(p);
+            let name = name.as_str().unwrap_or("");
+            self.instruction.contains(name) || effects.iter().any(|w| self.instruction.contains(w))
+        };
+        let before = i.effects.len();
+        if self.mode.is_some() {
+            i.effects.retain(|e| !taste.avoid.contains(&e.effect) || named(&e.effect));
+        }
+        if i.effects.len() < before {
+            skip("effecten die de gebruiker steeds weghaalt", "add_effects");
+        }
+        let about_cuts = ["overgang", "transition", "overvloei"].iter().any(|w| self.instruction.contains(w));
+        let avoided = |t: &Transition| taste.avoid_transitions.contains(&t.kind);
+        if self.mode.is_some() && !about_cuts && i.transition.as_ref().is_some_and(avoided) {
+            i.transition = None;
+            skip("overgangen", "edit_timeline");
+        }
+        let about_pauses =
+            ["stilte", "pauze", "silence", "pause"].iter().any(|w| self.instruction.contains(w));
+        if self.mode.is_some() && !about_pauses && taste.rules.contains_key("pause") {
+            i.silence_seconds = None;
+        }
+        out
+    }
+
+    async fn edit_video(&self, mut i: VideoIn) -> Out {
+        let mut skipped = self.keep_to_style(&mut i);
+        let built = i.segments.is_some();
         let mut report = vec![];
         // Without the chosen parts the rest makes no sense, so that step has to succeed.
         if let Some(mut segments) = i.segments {
@@ -1177,8 +1251,8 @@ impl Ctx {
             note("herhalingen", self.remove_repeats().await);
         }
         if i.remove_silences {
-            let min_seconds = i.silence_seconds.unwrap_or(SilenceIn::default().min_seconds);
-            note("stiltes", self.remove_silences(SilenceIn { min_seconds, ..Default::default() }).await);
+            let s = SilenceIn { min_seconds: i.silence_seconds, padding: None };
+            note("stiltes", self.remove_silences(s).await);
         }
         if let (Some(width), Some(height)) = (i.width, i.height) {
             note("formaat", self.reframe(ReframeIn { width, height, follow_faces: true }).await);
@@ -1195,9 +1269,47 @@ impl Ctx {
         if let Some(style) = i.auto_effects.filter(|c| c != "none") {
             note("automatische effecten", self.auto_effects(AutoEffectsIn { style }).await);
         }
-        if let Some(style) = i.captions.filter(|c| c != "none") {
-            note("ondertiteling", self.captions(CaptionsIn { style }).await);
+        // Depends on the shape the video has by now.
+        let shape = json!(Shape::of(&self.timeline().await?.settings));
+        let habit = self.style.taste.rules.get(&format!("captions@{}", shape.as_str().unwrap_or("")));
+        let habit = habit.and_then(Value::as_str).filter(|_| {
+            let about = ["ondertitel", "caption", "subtitle"];
+            self.mode.is_some() && !about.iter().any(|w| self.instruction.contains(w))
+        });
+        let captions = i.captions.filter(|c| c != "none");
+        match (&captions, habit) {
+            (Some(_), Some("none")) => {
+                skipped.push(against("ondertiteling", "add_captions"));
+            }
+            (Some(style), habit) => {
+                let style = habit.unwrap_or(style).to_string();
+                note("ondertiteling", self.captions(CaptionsIn { style }).await);
+            }
+            _ => {}
         }
+        // The model decides, because the instruction may say otherwise, but it should not forget.
+        let rules = &self.style.taste.rules;
+        let wants = |habit: &str| self.mode.is_some() && built && rules.get(habit).is_some_and(|v| v == "on");
+        let mut missing: Vec<String> = vec![];
+        if let (true, None, Some(style @ ("clean" | "bold" | "karaoke"))) = (built, &captions, habit) {
+            missing.push(format!("ondertiteling (add_captions, {style})"));
+        }
+        for (habit, done, what) in [
+            ("silences", i.remove_silences, "stiltes eruit (remove_silences)"),
+            ("zoom", i.zoom, "inzoomen (auto_zoom)"),
+            ("voice", i.enhance_audio, "het geluid verbeteren (enhance_audio)"),
+        ] {
+            if wants(habit) && !done {
+                missing.push(what.into());
+            }
+        }
+        if !missing.is_empty() {
+            skipped.push(format!(
+                "Nog niet gedaan, terwijl deze gebruiker het altijd wil: {}. Doe dit alsnog, tenzij de opdracht iets anders zegt.",
+                missing.join(", ")
+            ));
+        }
+        report.extend(skipped);
         if report.is_empty() {
             return Err(bad("kies minstens één stap"));
         }
@@ -1292,8 +1404,10 @@ impl Ctx {
     async fn remove_silences(&self, i: SilenceIn) -> Out {
         /// A cut that takes away less than this is only a hiccup.
         const WORTHWHILE: f64 = 0.25;
-        let (after, before) = i.padding.map_or((speech::AFTER, speech::BEFORE), |p| (p, p));
-        if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&after) {
+        let taste = &self.style.taste;
+        let (after, before) = i.padding.map_or((taste.after, taste.before), |p| (p, p));
+        let min_seconds = i.min_seconds.unwrap_or(taste.pause);
+        if !(0.1..=60.0).contains(&min_seconds) || !(0.0..=5.0).contains(&after) {
             return Err(bad("min_seconds moet 0,1 tot 60 zijn en padding 0 tot 5"));
         }
         let tl = self.timeline().await?;
@@ -1331,10 +1445,10 @@ impl Ctx {
                 (true, None) => from = Some(f),
                 (false, Some(a)) => {
                     let (x, y) = (s.seconds(a as i64), s.seconds(f as i64));
-                    if y - x >= i.min_seconds {
+                    if y - x >= min_seconds {
                         // No padding at the very start and end: there is nothing to breathe for.
-                        let start = if a == 0 { x } else { x + after };
-                        let end = if f == n { y } else { y - before };
+                        let start = if a == 0 { x } else { s.snap(x + after) };
+                        let end = if f == n { y } else { s.snap(y - before) };
                         if end - start >= WORTHWHILE - 1e-6 {
                             ranges.push(TimeRange { start, end });
                         }
@@ -1402,29 +1516,11 @@ impl Ctx {
     }
 
     async fn caption_commands(&self, tl: &Timeline, style: &str) -> Result<Vec<Command>> {
-        let vertical = tl.settings.height > tl.settings.width;
-        let mut o = CaptionOptions::default();
-        let mut s = TextStyle::default();
-        let mut y = if vertical { 0.2 } else { 0.38 };
-        match style {
-            "clean" => {
-                s.size = if vertical { 58.0 } else { 46.0 };
-                s.outline_width = 3.0;
-                o.max_chars = if vertical { 32 } else { 60 };
-            }
-            "bold" | "karaoke" => {
-                (s.font, s.weight, s.uppercase) = ("Montserrat".into(), 900, true);
-                s.size = if vertical { 88.0 } else { 72.0 };
-                s.outline_width = 8.0;
-                s.animation = TextAnimation::Pop;
-                (o.max_chars, o.max_seconds) = (if vertical { 18 } else { 28 }, 2.0);
-                if style == "karaoke" {
-                    s.highlight_color = "#ffd23f".into();
-                }
-                y = if vertical { 0.18 } else { 0.34 };
-            }
-            _ => return Err(bad("de stijl moet clean, bold of karaoke zijn")),
-        }
+        let (s, y, o) = self
+            .style
+            .taste
+            .captions(style, Shape::of(&tl.settings))
+            .ok_or_else(|| bad("de stijl moet clean, bold of karaoke zijn"))?;
         let catalog = projects::catalog(self.app(), &self.project).await?;
         let cues = captions::captions_from_transcripts(tl, &catalog, &self.transcripts(tl).await?, &o);
         if cues.is_empty() {
@@ -1655,7 +1751,8 @@ impl Ctx {
     }
 
     async fn zoom(&self, i: ZoomIn) -> Out {
-        if !(0.05..=0.5).contains(&i.strength) {
+        let strength = i.strength.unwrap_or(self.style.taste.zoom);
+        if !(0.05..=0.5).contains(&strength) {
             return Err(bad("strength moet 0,05 tot 0,5 zijn"));
         }
         let tl = self.timeline().await?;
@@ -1691,7 +1788,7 @@ impl Ctx {
                 (centers.iter().map(|c| c.0).sum::<f64>() / n, centers.iter().map(|c| c.1).sum::<f64>() / n)
             };
             // Move towards the face, but never so far that the edge of the picture shows.
-            let z = i.strength;
+            let z = strength;
             let off = |f: f64| ((0.5 - f) * z).clamp(-z / 2.0, z / 2.0);
             let scale = clip.transform.scale * (1.0 + z);
             c.push(Command::UpdateClips {
@@ -1753,8 +1850,8 @@ impl Ctx {
     async fn auto_effects(&self, i: AutoEffectsIn) -> Out {
         use Preset::{Flash, Glitch, Invert, Pixelate, PunchIn, RgbSplit, Shake, ZoomIn};
         // Seconds between effects, strength, the effects in turn, and one transition per so many cuts.
-        type Style = (f64, f64, &'static [(Preset, f64)], &'static [TransitionKind], usize);
-        let (gap, strength, turns, transitions, every): Style = match i.style.as_str() {
+        type Kind = (f64, f64, &'static [(Preset, f64)], &'static [TransitionKind], usize);
+        let (gap, strength, turns, transitions, every): Kind = match i.style.as_str() {
             "subtle" => (12.0, 0.3, &[(PunchIn, 2.0), (ZoomIn, 3.0)], &[TransitionKind::Crossfade], 3),
             "dynamic" => (
                 5.0,
@@ -1780,10 +1877,20 @@ impl Ctx {
             ),
             _ => return Err(bad("de stijl moet subtle, dynamic of wild zijn")),
         };
+        // Without what this user always takes off, and with what they add themselves.
+        let taste = &self.style.taste;
+        let likes = |p: &&(Preset, f64)| taste.likes(p.0);
+        let extra =
+            [(Glitch, 0.5), (Shake, 0.6), (Flash, 0.4), (RgbSplit, 0.5), (Pixelate, 0.3), (PunchIn, 1.4)];
+        let more = extra.iter().filter(likes).filter(|e| !turns.iter().any(|t| t.0 == e.0));
+        let turns: Vec<(Preset, f64)> =
+            turns.iter().chain(more).filter(|t| !taste.avoid.contains(&t.0)).copied().collect();
+        let transitions: Vec<TransitionKind> =
+            transitions.iter().filter(|k| !taste.avoid_transitions.contains(k)).copied().collect();
         let tl = self.timeline().await?;
         let total = tl.duration();
         // Spread further apart in a long video, where constant effects become tiring.
-        let gap = gap.max(total / 100.0);
+        let gap = gap.max(total / 100.0) * taste.spacing;
         let catalog = projects::catalog(self.app(), &self.project).await?;
         // Loud moments first, then cuts, never too close together.
         let mut moments: Vec<(f64, f64)> = vec![];
@@ -1837,7 +1944,7 @@ impl Ctx {
             .collect();
         let (cuts, every) = if moves.is_empty() { (cuts, every) } else { (moves, 1) };
         for (n, (_, clip)) in cuts.into_iter().enumerate().filter(|(n, _)| n % every == 0) {
-            let kind = transitions[n / every % transitions.len()];
+            let Some(&kind) = transitions.get(n / every % transitions.len().max(1)) else { break };
             let duration = 0.35f64.min(clip.duration / 2.0);
             if duration > 0.1 && clip.transition_in.is_none() {
                 c.push(Command::SetTransition {
@@ -1847,7 +1954,11 @@ impl Ctx {
             }
         }
         if c.is_empty() {
-            return Err(bad("de video is te kort voor automatische effecten"));
+            return Err(bad(if turns.is_empty() {
+                "volgens Mijn stijl wil je deze effecten niet; zet daar een regel uit of kies zelf effecten"
+            } else {
+                "de video is te kort voor automatische effecten"
+            }));
         }
         let label = format!("{} effecten geplaatst", c.len());
         self.apply(&label, c).await
@@ -1873,8 +1984,10 @@ impl Ctx {
         let r = ReframeIn { width: i.width, height: i.height, follow_faces: i.follow_faces };
         tl = apply_all(&tl, &self.reframe_commands(&tl, &r).await?, &catalog)?;
         let mut note = String::new();
-        if i.captions != "none" {
-            match self.caption_commands(&tl, &i.captions).await {
+        let habit = self.style.taste.rules.get("captions@tall").and_then(Value::as_str);
+        let captions = i.captions.as_deref().or(habit).unwrap_or("karaoke");
+        if captions != "none" {
+            match self.caption_commands(&tl, captions).await {
                 Ok(c) => tl = apply_all(&tl, &c, &catalog)?,
                 // A short without speech is still a valid short.
                 Err(e) => note = format!(" Zonder ondertiteling: {e}."),
@@ -1883,6 +1996,7 @@ impl Ctx {
         let seconds = tl.duration();
         let p =
             projects::create_from(self.app(), self.user(), &self.project, &i.title, tl, Actor::Ai).await?;
+        self.sign(p.revision).await?;
         self.created.lock().unwrap().push(json!({"id": p.id, "name": p.name, "duration": seconds}));
         say(format!("Project \"{}\" gemaakt van {} s.{note}", p.name, t(seconds)))
     }
@@ -2192,15 +2306,26 @@ async fn start(
 
 pub async fn run_task(h: &Handle) -> anyhow::Result<Done> {
     let name = h.task.params["tool"].as_str().unwrap_or("").to_string();
-    let ctx = Ctx::new(h.clone(), h.task.project_id.clone().unwrap_or_default(), None);
+    let project = h.task.project_id.clone().unwrap_or_default();
+    let revision = || async { projects::load(&h.app, &h.task.user_id, &project).await.map(|p| p.revision) };
+    let mut ctx = Ctx::new(h.clone(), project.clone(), None);
+    ctx.style = style::load(&h.app, &h.task.user_id).await?;
+    let first = revision().await?;
     let out = ctx.call(&name, h.task.params["input"].clone()).await;
     if out.is_error {
         anyhow::bail!("{}", out.text.trim_start_matches("Fout: "));
     }
     let created = ctx.created.lock().unwrap().clone();
-    Ok(Done::Completed(
-        json!({"text": out.text, "projects": created, "exports": *ctx.exports.lock().unwrap()}),
-    ))
+    let exports = ctx.exports.lock().unwrap().clone();
+    Ok(Done::Completed(json!({
+        "text": out.text,
+        // Lets the user go back to the situation before this action.
+        "first_revision": first,
+        "last_revision": revision().await?,
+        "projects": created,
+        "exports": exports,
+        "style": ctx.style.rules,
+    })))
 }
 
 pub fn routes(api: Api) -> Api {

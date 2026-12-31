@@ -5,7 +5,7 @@ members = ["crates/core", "crates/media", "crates/ai", "crates/server", "desktop
 default-members = ["crates/core", "crates/media", "crates/ai", "crates/server"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -19,7 +19,8 @@ rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-native-roots"] }
 schemars = { version = "0.8", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Exact numbers: a time that is stored and read back must stay on the same frame.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

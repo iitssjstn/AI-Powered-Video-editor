@@ -17,6 +17,7 @@
   --text: #6b5330;
   --bad: #ff6b5e;
   --good: #6fc08d;
+  --chart: #e07a35;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -33,6 +34,7 @@
   --text: #e2c99e;
   --bad: #b8291c;
   --good: #1f7a42;
+  --chart: #c9510a;
   color-scheme: light;
 }
 @theme inline {
@@ -49,6 +51,7 @@
   --color-text: var(--text);
   --color-bad: var(--bad);
   --color-good: var(--good);
+  --color-chart: var(--chart);
   --font-sans: "Inter Variable", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }

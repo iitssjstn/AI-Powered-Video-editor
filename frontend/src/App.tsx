@@ -5,7 +5,7 @@ import { HistoryDialog } from "./components/HistoryDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Login, Projects } from "./components/Start";
 import { get } from "./lib/api";
-import { attempt, openProject, useStore } from "./store";
+import { attempt, loadStyle, openProject, useStore } from "./store";
 import type { Profile, SystemInfo, UserInfo, UserSettings } from "./types";
 
 interface AuthState {
@@ -20,6 +20,7 @@ async function enter(user: UserInfo) {
     useStore.setState({ user, settings, profiles });
     // Detecting encoders takes a moment; the editor does not wait for it.
     void get<SystemInfo>("/system").then((system) => useStore.setState({ system }));
+    void loadStyle();
     if (location.hash.length > 1) await openProject(location.hash.slice(1));
   });
 }

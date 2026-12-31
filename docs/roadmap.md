@@ -6,11 +6,11 @@ Status van de vier fasen, en wat er bewust nog niet in zit.
 
 **Fase 1, fundament.** Projecten, import (video, audio, afbeeldingen), realtime voorbeeld, tijdlijn met meerdere tracks, knippen, trimmen, splitsen, samenvoegen, slepen met magnetisch uitlijnen, overgangen, effecten en looks, tekst, ongedaan maken, versiegeschiedenis, automatisch opslaan, export, REST API.
 
-**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 26 montagetools, kosten per opdracht, privacy-instellingen.
+**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 27 montagetools, kosten per opdracht, privacy-instellingen.
 
 **Fase 3, professioneel.** Keyframes met verloop, kleurcorrectie en looks, vervaging en vignet, mixer met solo en meters, ruisonderdrukking en stemverbetering, voorbeeldversies van grote bestanden, hardwarematige codering met terugval op de processor.
 
-**Fase 4, automatisering.** Drie werkwijzen (voorstellen, eerst een plan, autopilot), live meekijken terwijl de AI monteert, hoogtepunten, shorts die gezichten volgen, tien ingebouwde montageprofielen plus eigen profielen, webhooks.
+**Fase 4, automatisering.** Drie werkwijzen (voorstellen, eerst een plan, autopilot), live meekijken terwijl de AI monteert, leren van wat de gebruiker verandert (Mijn stijl), hoogtepunten, shorts die gezichten volgen, tien ingebouwde montageprofielen plus eigen profielen, webhooks.
 
 ## Nog niet op echte systemen getest
 
@@ -21,13 +21,14 @@ De code is er, maar deze onderdelen konden tijdens de ontwikkeling niet in het e
 
 ## Volgende stappen
 
-1. Snelheidsverloop binnen een clip, eigen LUT-bestanden en chromakey.
+1. Snelheidsverloop binnen een clip en eigen LUT-bestanden.
 2. Tekst bewerken als transcript: woorden verwijderen in de tekst en zo de video knippen.
 3. Installers digitaal ondertekenen, en automatisch bijwerken.
 4. macOS-versie.
 5. Projecten delen tussen gebruikers op een server.
 6. Betere sprekerherkenning met een getraind stemmodel.
 7. Onderbroken uploads hervatten.
+8. Verschillende stijlen naast elkaar, bijvoorbeeld per kanaal. Nu is er alleen onderscheid tussen horizontaal en verticaal.
 
 ## Afwijkingen van het oorspronkelijke plan
 

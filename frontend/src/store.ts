@@ -3,7 +3,7 @@ import { player } from "./engine/player";
 import { clipEnd, durationOf, snap, toSeconds } from "./engine/eval";
 import { type Step, choreograph } from "./engine/live";
 import { ApiError, api, connect, get, post, put, type Command } from "./lib/api";
-import type { ChatMessage, Clip, Media, Profile, Project, SystemInfo, Task, Timeline, Track, UserInfo, UserSettings } from "./types";
+import type { ChatMessage, Clip, Media, Profile, Project, Style, SystemInfo, Task, Timeline, Track, UserInfo, UserSettings } from "./types";
 
 export interface Toast {
   id: number;
@@ -21,6 +21,8 @@ interface State {
   settings: UserSettings | null;
   system: SystemInfo | null;
   profiles: Profile[];
+  /** What was learned about the user's taste. */
+  style: Style | null;
   project: Project | null;
   media: Media[];
   tasks: Task[];
@@ -35,6 +37,8 @@ interface State {
   uploads: UploadItem[];
   toasts: Toast[];
   dialog: null | "settings" | "export" | "history";
+  /** Part of the settings to open. */
+  settingsTab: string | null;
   /** The step of an automatic edit that is being shown. */
   live: Step | null;
   liveSpeed: LiveSpeed;
@@ -51,6 +55,7 @@ export const useStore = create<State>(() => ({
   settings: null,
   system: null,
   profiles: [],
+  style: null,
   project: null,
   media: [],
   tasks: [],
@@ -64,6 +69,7 @@ export const useStore = create<State>(() => ({
   uploads: [],
   toasts: [],
   dialog: null,
+  settingsTab: null,
   live: null,
   liveSpeed: (localStorage.getItem("live-speed") as LiveSpeed) in LIVE_SPEEDS ? (localStorage.getItem("live-speed") as LiveSpeed) : "normal",
   viewWidth: 1000,
@@ -174,9 +180,14 @@ export async function stopLive() {
 }
 
 /** Windows show the project as it really is, not a step of the show. */
-export async function openDialog(dialog: NonNullable<State["dialog"]>) {
+export async function openDialog(dialog: NonNullable<State["dialog"]>, settingsTab: string | null = null) {
   await stopLive();
-  set({ dialog });
+  set({ dialog, settingsTab });
+}
+
+export async function loadStyle() {
+  const style = await attempt(() => get<Style>("/style"));
+  if (style) set({ style });
 }
 
 export function setLiveSpeed(liveSpeed: LiveSpeed) {
@@ -281,6 +292,13 @@ function onEvent(e: { type: string; data: any }) {
       if (!getState().saving && !isLive() && e.data.revision !== project?.revision)
         void attempt(async () => show(await get<Project>(`/projects/${project!.id}`)));
       break;
+    case "style.updated": {
+      const learned: string[] = e.data.learned ?? [];
+      const more = learned.length > 2 ? ` En nog ${learned.length - 2} dingen, zie Mijn stijl.` : "";
+      if (learned.length) toast(`Onthouden voor je volgende video: ${learned.slice(0, 2).join(" ")}${more}`);
+      void loadStyle();
+      break;
+    }
     case "resync":
       void refresh();
   }

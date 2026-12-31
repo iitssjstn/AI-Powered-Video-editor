@@ -21,6 +21,35 @@ impl Default for CaptionOptions {
     }
 }
 
+/// The standard caption styles: clean, bold and karaoke, which highlights the spoken word. Gives
+/// the text style, the height on the canvas and how the words are grouped.
+pub fn preset(kind: &str, vertical: bool) -> Option<(TextStyle, f64, CaptionOptions)> {
+    let pick = |tall: f64, wide: f64| if vertical { tall } else { wide };
+    let mut style = TextStyle::default();
+    let mut options = CaptionOptions::default();
+    let y = match kind {
+        "clean" => {
+            style.size = pick(58.0, 46.0);
+            style.outline_width = 3.0;
+            options.max_chars = pick(32.0, 60.0) as usize;
+            pick(0.2, 0.38)
+        }
+        "bold" | "karaoke" => {
+            (style.font, style.weight, style.uppercase) = ("Montserrat".into(), 900, true);
+            style.size = pick(88.0, 72.0);
+            style.outline_width = 8.0;
+            style.animation = TextAnimation::Pop;
+            (options.max_chars, options.max_seconds) = (pick(18.0, 28.0) as usize, 2.0);
+            if kind == "karaoke" {
+                style.highlight_color = "#ffd23f".into();
+            }
+            pick(0.18, 0.34)
+        }
+        _ => return None,
+    };
+    Some((style, y, options))
+}
+
 /// Clips that are heard: media with sound on an audible track.
 pub fn audible_clips<'a>(tl: &'a Timeline, media: &'a Catalog) -> impl Iterator<Item = &'a Clip> {
     tl.clips()

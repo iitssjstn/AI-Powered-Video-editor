@@ -66,9 +66,22 @@ De tool `build_montage` schuift de randen van stukken een klein beetje op, zodat
 
 `base_revision` is optioneel. Is het project intussen gewijzigd, dan krijg je status 409 en verandert er niets.
 
+## Mijn stijl
+
+`GET /style` geeft de regels die Cutline heeft geleerd (`rules`), wat pas één keer is opgevallen (`noticed`) en per video hoeveel van het werk van de AI bleef staan (`videos`, met `kept` van 0 tot 1).
+
+| Aanvraag | Wat het doet |
+|---|---|
+| `POST /style/rules` met `{"text": "Geen muziek onder de intro"}` | Eigen regel toevoegen |
+| `PUT /style/rules/{id}` met `{"enabled": false}`, `{"value": 0.4}` of `{"text": "…"}` | Regel uitzetten, het getal of de tekst wijzigen; `{"enabled": true}` bevestigt een vermoeden |
+| `DELETE /style/rules/{id}` of `DELETE /style` | Eén regel of alles vergeten |
+| `POST /tasks/{id}/rating` met `{"good": false, "reasons": ["cut_off"], "note": "…"}` | Een AI-opdracht beoordelen |
+
+Montagetools volgen deze voorkeuren als je een instelling weglaat. Geef je zelf bijvoorbeeld `min_seconds` mee, dan geldt dat. Van exports met een API-key leert Cutline niet uit zichzelf, omdat daar meestal geen mens naar kijkt. Een beoordeling telt wel.
+
 ## Voortgang
 
-- **WebSocket** `/api/v1/events`: berichten `task.updated`, `task.removed`, `project.updated`, `media.updated` en `ai.message`.
+- **WebSocket** `/api/v1/events`: berichten `task.updated`, `task.removed`, `project.updated`, `media.updated`, `style.updated` en `ai.message`.
 - **Webhooks**: `task.completed`, `task.failed`, `task.cancelled` en `task.waiting_approval`. Controleer de afzender met `X-Cutline-Signature`: `sha256=` gevolgd door de HMAC-SHA256 van `<X-Cutline-Timestamp>.<body>` met het geheim van de webhook. Mislukte leveringen worden zes keer geprobeerd.
 
 ## Versies

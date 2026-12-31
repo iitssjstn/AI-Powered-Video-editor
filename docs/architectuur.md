@@ -46,6 +46,16 @@
 
 **Eerst het einde, dan de lengte.** Een gewenste lengte is een richtlijn. Cutline zoekt zelf mogelijke eindes (een afscheid, een conclusie, het laatste sterke moment) en geeft die mee aan het model, dat het einde als eerste kiest. De controle achteraf meldt het als een video midden in een zin stopt.
 
+**Leren door te vergelijken, niet door te trainen.** Bij elke automatische versie bewaart Cutline welke opdracht hem maakte en met welke voorkeuren (`revisions.task_id`, `revisions.taste`). Exporteert de gebruiker een video of beoordeelt hij hem goed, dan vergelijkt `crates/core/src/taste.rs` elke stap van de AI met wat ervan over is.
+
+- Vergeleken wordt op bronmoment (“seconde 12,3 van die opname”), niet op clipnummer of plek. Verplaatsen, knippen en opschuiven verstoort het dus niet. Versies die ongedaan zijn gemaakt en voorstellen die niet zijn gekozen tellen mee, want ook dat zegt iets.
+- Alleen wat de AI deed kan worden gecorrigeerd. Wie om ondertitels vraagt en daarna zelf verder knipt, levert daarmee geen kritiek op het knippen.
+- `derive` maakt uit de laatste zes video’s regels. Nieuwe video’s wegen zwaarder, zodat smaak kan veranderen. Eén correctie is een vermoeden, twee maken een regel. Een oordeel of een uitgesproken wens geldt meteen. Regels worden steeds opnieuw afgeleid; in de database staan alleen de waarnemingen per video (`style_lessons`) en de keuzes van de gebruiker (`style_rules`).
+- Regels werken op twee manieren: als standaardwaarden van de montagetools (`Taste`), ook zonder taalmodel, en als tekst in het eerste bericht aan het model. Dat kost geen extra aanvraag. De opdracht zelf gaat altijd voor.
+- Een model kan een regel negeren of vergeten. Daarom slaat `edit_video` over wat de gebruiker nooit wil, tenzij het onderwerp in de opdracht staat, en meldt het wat er nog ontbreekt.
+
+Een eigen model trainen is bewust niet de eerste stap. Dat vraagt duizenden goede voorbeelden, en met minder wordt een klein model al snel slechter in het aanroepen van tools. De test `crates/server/tests/style.rs` laat een nagebootste gebruiker met een vaste smaak vijf video’s corrigeren en eist dat er steeds minder te doen is.
+
 **SQLite in plaats van PostgreSQL.** Cutline is een programma dat je installeert. Een aparte databaseserver zou dat onnodig ingewikkeld maken. SQLite zit in het programma. De keerzijde: één serverproces per database. Voor een editor en voor een server met een klein team is dat ruim genoeg.
 
 **Export in stukken.** Een video wordt in delen van acht seconden gemaakt. Die delen lopen parallel, en na een onderbreking gaat de export verder bij het eerste ontbrekende deel.
@@ -72,6 +82,7 @@ Timeline ─ settings (formaat, beeldsnelheid, achtergrond), markers, master_vol
 | `media`, `project_media` | Bronbestanden en in welke projecten ze zitten |
 | `analyses` | Eén resultaat per bestand en soort, met het model waarmee het is gemaakt |
 | `tasks`, `messages` | Achtergrondwerk en de AI-chat |
+| `style_lessons`, `style_rules` | Wat er per video is geleerd, en welke regels de gebruiker zelf koos of uitzette |
 | `ai_usage`, `audit_log` | Verbruik, kosten en alle acties van de AI |
 | `providers`, `profiles`, `webhooks`, `webhook_deliveries` | Instellingen |
 

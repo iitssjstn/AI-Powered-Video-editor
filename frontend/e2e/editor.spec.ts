@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { statSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { account, footage, importMedia, json, login } from "./helpers";
 
 test("from an empty installation to an exported video", async ({ page }) => {
@@ -153,6 +155,125 @@ test("effects can be added, seen and taken off", async ({ page }) => {
   await expect.poll(glitch).toEqual([0, 1, 1, 1.5]);
   await page.getByTitle(/Ongedaan maken/).click();
   await expect.poll(glitch).toBeUndefined();
+  expect(problems).toEqual([]);
+});
+
+/** Stands in for a language model: makes the same edit for every assignment. */
+async function standIn(input: object) {
+  const seen: string[] = [];
+  const server = createServer((request, reply) => {
+    let body = "";
+    request.on("data", (d) => (body += d));
+    request.on("end", () => {
+      const messages = JSON.parse(body).messages;
+      seen.push(messages[1].content);
+      const call = { id: "a", type: "function", function: { name: "edit_video", arguments: JSON.stringify(input) } };
+      const message = messages.length === 2 ? { content: null, tool_calls: [call] } : { content: "De video is klaar." };
+      reply.setHeader("content-type", "application/json");
+      reply.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, seen, stop: () => server.close() };
+}
+
+test("what someone changes becomes a rule they can see and change", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("dialog", (d) => void d.accept());
+  await login(page);
+  await json(page.request, "DELETE", "/style");
+  const p = await json(page.request, "POST", "/projects", { name: "Vakantie", width: 480, height: 270 });
+  const media = await importMedia(page.request, p.id);
+  const segments = [0, 1.4, 2.8, 4.2].map((start) => ({ media_id: media, start, end: start + 0.9 }));
+  const ai = await standIn({ segments, zoom: true });
+  const provider = await json(page.request, "POST", "/providers", { name: "Nep", kind: "custom", base_url: ai.url });
+  const settings = await json(page.request, "GET", "/settings");
+  await json(page.request, "PUT", "/settings", { ...settings, models: { editing: { provider_id: provider.id, model: "m" } } });
+  await page.addInitScript(() => (localStorage.setItem("ai-mode", "autopilot"), localStorage.setItem("live-speed", "off")));
+  await page.goto(`/#${p.id}`);
+  const link = page.getByTitle("Wat Cutline over je smaak heeft geleerd");
+  await expect(link).toHaveText("Mijn stijl: nog geen regels");
+
+  await page.getByLabel("Opdracht voor de AI").fill("Maak hier een korte video van");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("De video is klaar.")).toBeVisible();
+  expect(ai.seen[0]).not.toContain("<style>");
+
+  // Throwing the result away is the moment to ask what was wrong. The answer is a rule at once.
+  await page.getByRole("button", { name: "Alles terugdraaien" }).click();
+  await expect(page.getByText("Wat was er niet goed?")).toBeVisible();
+  await page.getByRole("button", { name: "Te vroeg afgekapt" }).click();
+  await page.getByLabel("Wat moet voortaan anders?").fill("Begin met het mooiste beeld");
+  await page.getByTestId("rating").getByRole("button", { name: "Alleen onthouden" }).click();
+  await expect(link).toHaveText("Mijn stijl: 3 regels");
+  await page.getByTitle(/Ongedaan maken/).click();
+  await link.click();
+  await expect(page.getByRole("tab", { name: "Mijn stijl" })).toHaveAttribute("aria-selected", "true");
+  const rules = page.getByTestId("style-rule");
+  const room = rules.filter({ hasText: "Laat na een zin 0,4 seconde ruimte voor de knip." });
+  await expect(room).toHaveCount(1);
+  await room.getByRole("spinbutton").fill("0.6");
+  await room.getByRole("spinbutton").press("Enter");
+  await expect(rules.filter({ hasText: "Laat na een zin 0,6 seconde ruimte voor de knip." })).toHaveCount(1);
+  await rules.filter({ hasText: "voor het eerste woord" }).getByRole("checkbox").uncheck();
+  await page.getByLabel("Nieuwe regel").fill("Geen muziek");
+  await page.getByRole("button", { name: "Toevoegen", exact: true }).click();
+  await expect(rules).toHaveCount(4);
+  await page.getByTitle("Sluiten", { exact: true }).click();
+  await expect(link).toHaveText("Mijn stijl: 3 regels");
+
+  // Correct the video by hand and export it: noticed, but not yet a rule.
+  const clips = (await json(page.request, "GET", `/projects/${p.id}`)).timeline.tracks[0].clips;
+  expect(clips).toHaveLength(4);
+  await page.locator("[data-track]").first().locator("[data-clip]").nth(1).click();
+  await page.getByRole("tab", { name: "Eigenschappen" }).click();
+  await page.getByRole("spinbutton", { name: "Schaal" }).fill("1");
+  await page.keyboard.press("Enter");
+  await json(page.request, "PATCH", `/projects/${p.id}/timeline`, { commands: [{ type: "update_clips", clip_ids: [clips[3].id], patch: { transform: { scale: 1 } } }] });
+  await page.getByRole("button", { name: "Exporteren" }).first().click();
+  await page.getByRole("button", { name: "Snelle proef" }).click();
+  await page.getByRole("button", { name: /Exporteren \(/ }).click();
+  await page.getByTitle("Sluiten", { exact: true }).click();
+  await page.getByRole("tab", { name: "AI", exact: true }).click();
+  await expect(link).toHaveText("Mijn stijl: 3 regels · 1 ding viel op");
+  await link.click();
+  const noticed = page.getByTestId("style-noticed");
+  await expect(noticed).toContainText("Niet inzoomen op clips.");
+  await noticed.getByRole("button", { name: "Onthouden" }).click();
+  await expect(noticed).toHaveCount(0);
+  await expect(rules.filter({ hasText: "Niet inzoomen op clips." })).toHaveCount(1);
+  const video = page.getByTestId("style-video");
+  await expect(video).toContainText(/Vakantie.*\d\d%/);
+  await video.click();
+  await expect(video.getByText("Zoom weggehaald bij 2 van de 2 clips")).toBeVisible();
+  await page.getByTitle("Sluiten", { exact: true }).click();
+
+  // The next assignment follows them, without the one that is switched off.
+  await page.getByLabel("Opdracht voor de AI").fill("Nog een keer");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Rekening gehouden met 4 regels uit Mijn stijl")).toBeVisible();
+  const told = ai.seen.at(-1)!;
+  for (const rule of ["Geen muziek", "0,6 seconde ruimte", "Niet inzoomen op clips.", "Begin met het mooiste beeld"]) expect(told).toContain(rule);
+  expect(told).not.toContain("voor het eerste woord");
+  // The model asked to zoom in again; the rule prevents it.
+  const again = (await json(page.request, "GET", `/projects/${p.id}`)).timeline.tracks[0].clips;
+  expect(again.map((c: { transform: { scale: number } }) => c.transform.scale)).toEqual([1, 1, 1, 1]);
+
+  // Not good yet: say what is wrong and have it made again in one go.
+  await page.getByRole("button", { name: "Kan beter" }).last().click();
+  await page.getByRole("button", { name: "Te druk" }).click();
+  await page.getByRole("button", { name: "Opnieuw maken" }).click();
+  await expect(page.getByText("Dit was niet goed aan de vorige versie: te druk.")).toBeVisible();
+  await expect(page.getByText("Rekening gehouden met 5 regels uit Mijn stijl")).toBeVisible();
+  expect(ai.seen.at(-1)).toContain("Weinig effecten: houd het beeld rustig.");
+
+  await link.click();
+  await page.getByRole("button", { name: "Alles vergeten" }).click();
+  await expect(rules).toHaveCount(0);
+  // The other tests start without a provider.
+  await json(page.request, "DELETE", `/providers/${provider.id}`);
+  ai.stop();
   expect(problems).toEqual([]);
 });
 

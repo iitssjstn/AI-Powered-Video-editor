@@ -710,6 +710,10 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                     }
                     *source_in = source_in.max(0.0);
                 }
+                // The clip still follows the one before it, so the transition between them stays.
+                if close {
+                    new.transition_in = c.transition_in.clone();
+                }
                 Ok(new)
             };
             let mut new = trim(&old)?;

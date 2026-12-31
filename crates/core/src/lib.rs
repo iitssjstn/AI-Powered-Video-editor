@@ -6,6 +6,7 @@ pub mod command;
 pub mod effects;
 pub mod eval;
 pub mod model;
+pub mod taste;
 pub mod validate;
 
 pub use command::{apply_all, Command, PlaceMode};

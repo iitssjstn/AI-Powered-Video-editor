@@ -5,8 +5,9 @@ use crate::model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     /// Remove all looks, effects and preset movements.
@@ -245,4 +246,122 @@ fn hold(clip: &mut Clip, name: &str, from: f64, to: f64, value: f64) {
 fn ramp(clip: &mut Clip, name: &str, from: f64, to: f64, a: f64, b: f64, easing: Easing) {
     let end = Keyframe { time: (to - 0.001).max(from + 0.001), value: b, easing: Easing::Hold };
     splice(clip, name, from, to, vec![Keyframe { time: from, value: a, easing }, end]);
+}
+
+/// Presets that consist of values, those with the most properties first.
+const RECOGNISABLE: [Preset; 22] = [
+    Preset::Horror,
+    Preset::Film,
+    Preset::Vhs,
+    Preset::Dream,
+    Preset::Faded,
+    Preset::Warm,
+    Preset::Cool,
+    Preset::Vivid,
+    Preset::BlackWhite,
+    Preset::Sepia,
+    Preset::Poster,
+    Preset::Glitch,
+    Preset::Shake,
+    Preset::Flash,
+    Preset::RgbSplit,
+    Preset::Pixelate,
+    Preset::Grain,
+    Preset::Blur,
+    Preset::Sharpen,
+    Preset::Vignette,
+    Preset::Invert,
+    Preset::Mirror,
+];
+
+/// Whether these values are this preset, at any strength.
+fn fits(preset: Preset, active: &BTreeMap<&'static str, f64>) -> bool {
+    let list = values(preset);
+    // One property of a rich look may have been adjusted, or be shared with another effect.
+    let needed = if list.len() >= 4 { list.len() - 1 } else { list.len() };
+    let agrees = |s: f64| {
+        let matches = |(name, full): &&(&'static str, f64)| {
+            let (lo, hi) = limits(name);
+            let want = (full * s).clamp(lo, hi);
+            active.get(name).is_some_and(|v| (v - want).abs() <= 0.02 + 0.1 * want.abs())
+        };
+        list.iter().filter(matches).count()
+    };
+    list.iter()
+        .filter_map(|(name, full)| active.get(name).map(|v| v / full))
+        .filter(|s| (0.03..=1.05).contains(s))
+        .any(|s| agrees(s) >= needed)
+}
+
+/// The ready-made looks, effects and movements in a clip and when they are visible, in seconds
+/// from the clip start. The opposite of `apply`.
+pub fn find(clip: &Clip) -> Vec<(Preset, f64, f64)> {
+    let mut out: Vec<(Preset, f64, f64)> = vec![];
+    let mut add = |preset: Preset, from: f64, to: f64| {
+        match out.iter_mut().find(|o| o.0 == preset && from - o.2 < 0.01) {
+            Some(o) => o.2 = o.2.max(to),
+            None => out.push((preset, from, to)),
+        };
+    };
+    let names = &RESET[..19];
+    let animated = clip.keyframes.iter().filter(|(k, _)| names.contains(&k.as_str()));
+    let mut times: Vec<f64> = animated.flat_map(|(_, keys)| keys.iter().map(|k| k.time)).collect();
+    times.extend([0.0, clip.duration]);
+    times.retain(|t| (0.0..=clip.duration).contains(t));
+    times.sort_by(f64::total_cmp);
+    // Between keyframes nothing starts or stops; the gaps of a millisecond are not moments.
+    for w in times.windows(2).filter(|w| w[1] - w[0] > 0.01) {
+        let middle = (w[0] + w[1]) / 2.0;
+        let value = |name: &'static str| (name, clip.prop(name, middle));
+        let mut active: BTreeMap<&'static str, f64> =
+            names.iter().map(|n| value(n)).filter(|(_, v)| v.abs() > 0.004).collect();
+        for preset in RECOGNISABLE {
+            if fits(preset, &active) {
+                active.retain(|name, _| !values(preset).iter().any(|v| v.0 == *name));
+                add(preset, w[0], w[1]);
+            }
+        }
+    }
+    if clip.effects.blur_background {
+        add(Preset::BlurBackground, 0.0, clip.duration);
+    }
+    if clip.effects.chroma_key.is_some() {
+        add(Preset::GreenScreen, 0.0, clip.duration);
+    }
+    let keys = |name: &str| clip.keyframes.get(name).map_or(&[][..], |k| k.as_slice());
+    let mut near = None;
+    for w in keys("scale").windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let (time, ratio) = (b.time - a.time, b.value / a.value.max(1e-6));
+        if a.easing == Easing::Hold || time < 0.002 {
+            continue;
+        }
+        match (time <= 0.2, ratio) {
+            (true, r) if r > 1.03 => near = Some(a.time),
+            // A punch-in that was cut in two starts before this clip.
+            (true, r) if r < 0.97 => add(Preset::PunchIn, near.take().unwrap_or(0.0), b.time),
+            (false, r) if r > 1.02 => add(Preset::ZoomIn, a.time, b.time),
+            (false, r) if r < 0.98 => add(Preset::ZoomOut, a.time, b.time),
+            _ => {}
+        }
+    }
+    if let Some(from) = near {
+        add(Preset::PunchIn, from, clip.duration);
+    }
+    // Following a face also moves sideways, but without zooming.
+    if !keys("scale").is_empty() {
+        for w in keys("x").windows(2).filter(|w| w[0].easing == Easing::EaseInOut) {
+            let way = w[1].value - w[0].value;
+            if way.abs() > 0.03 {
+                let preset = if way > 0.0 { Preset::PanLeft } else { Preset::PanRight };
+                add(preset, w[0].time, w[1].time);
+            }
+        }
+    }
+    for w in keys("rotation").windows(2).filter(|w| w[0].easing != Easing::Hold) {
+        if (w[1].value - w[0].value).abs() > 80.0 && w[1].time - w[0].time < 1.0 {
+            add(Preset::Spin, w[0].time, w[1].time);
+        }
+    }
+    out
 }

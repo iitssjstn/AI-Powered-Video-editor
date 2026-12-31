@@ -1,7 +1,7 @@
 use crate::api::{Api, Empty, Scope};
 use crate::auth::{rate_limit, Auth};
 use crate::error::Result;
-use crate::{agent, auth, media, projects, settings, tasks, tools, webhooks, worker, App};
+use crate::{agent, auth, media, projects, settings, style, tasks, tools, webhooks, worker, App};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode, Uri};
@@ -183,6 +183,7 @@ pub fn build() -> (Router<App>, Value) {
         agent::routes,
         tools::routes,
         settings::routes,
+        style::routes,
         webhooks::routes,
     ] {
         api = part(api);
