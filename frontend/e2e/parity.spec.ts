@@ -67,3 +67,47 @@ test("the preview shows the same frames and colours as the export", async ({ pag
     if (r.t < 3) expect(r.preview, `t=${r.t}: frame number`).toBe(r.exported);
   }
 });
+
+test("every effect looks the same in the preview and the export", async ({ page }) => {
+  await login(page);
+  const p = await json(page.request, "POST", "/projects", { name: "Effecten", width: 960, height: 540 });
+  const media = await importMedia(page.request, p.id);
+  const track = p.timeline.tracks[0].id;
+  const effects = ["film", "vhs", "dream", "horror", "poster", "sepia", "glitch", "shake", "flash", "rgb_split", "pixelate", "grain", "sharpen", "invert", "mirror", "punch_in", "pan_left", "spin"];
+  const moves = ["flash", "blur", "spin", "glitch", "whip", "slide_up"];
+  const id = (i: number) => `fx${i}`;
+  await json(page.request, "PATCH", `/projects/${p.id}/timeline`, {
+    commands: [
+      ...effects.flatMap((effect, i) => [
+        { type: "add_media", track_id: track, media_id: media, source_in: i * 0.2, source_out: i * 0.2 + 1, id: id(i) },
+        { type: "apply_effect", effect, strength: 0.8, clip_ids: [id(i)] },
+      ]),
+      // A blurred background shows when the picture does not fill the canvas.
+      { type: "add_media", track_id: track, media_id: media, source_in: 1, source_out: 2, id: "back" },
+      { type: "apply_effect", effect: "blur_background", clip_ids: ["back"] },
+      { type: "update_clips", clip_ids: ["back"], patch: { transform: { crop_left: 0.35, crop_right: 0.35 } } },
+      // A key colour that occurs in the footage, over a plain background.
+      { type: "add_media", track_id: track, media_id: media, source_in: 2, source_out: 3, id: "key" },
+      { type: "update_clips", clip_ids: ["key"], patch: { effects: { chroma_key: { color: "#2040c0", tolerance: 0.3, softness: 0.3 } } } },
+      { type: "set_settings", background: "#c04020" },
+      ...moves.flatMap((kind, i) => [
+        { type: "add_media", track_id: track, media_id: media, source_in: 3 - i * 0.3, source_out: 4 - i * 0.3, id: `tr${i}` },
+        { type: "set_transition", clip_id: `tr${i}`, transition: { kind, duration: 0.8 } },
+      ]),
+    ],
+  });
+  await page.goto(`/#${p.id}`);
+  await expect(page.getByTestId("preview")).toBeVisible();
+  const names = [...effects, "blur_background", "chroma_key", ...moves.map((m) => `overgang ${m}`)];
+  const report: { name: string; mean: number; bias: number; off: number }[] = [];
+  for (const [i, name] of names.entries()) {
+    const r = await compare(page, p.id, i + (name === "flash" ? 0.1 : 0.3));
+    report.push({ name, mean: +r.mean.toFixed(2), bias: +r.bias.toFixed(2), off: +r.off.toFixed(4) });
+  }
+  console.table(report);
+  for (const r of report) {
+    expect(r.mean, `${r.name}: average colour difference`).toBeLessThan(7);
+    expect(Math.abs(r.bias), `${r.name}: overall brightness`).toBeLessThan(2);
+    expect(r.off, `${r.name}: share of clearly different pixels`).toBeLessThan(0.03);
+  }
+});

@@ -30,8 +30,11 @@ Be economical: every reply you give is a request that counts towards a small dai
 - Do not look at the timeline, frames or check_result again unless something reported needs it.
 
 How to work
-- Decide on content using transcript, scenes and highlights. Cut in pauses, never in the middle of a word. Keep what people say truthful: do not reorder or trim sentences so that their meaning changes.
+- First decide how the video ends: a goodbye, a conclusion, a result, a punchline or the last strong moment including the reaction to it. The analysis lists possible endings. Then choose the opening, and divide the rest over the whole recording so that it leads to that ending.
+- A requested length is a guideline, not a stop sign. Never go through the recording from the start and stop when the length is reached. Up to about a fifth shorter or longer is fine when the ending asks for it. Only when the user says exactly or at most, keep to it by leaving out weaker parts in the middle, not the ending.
+- Decide on content using transcript, scenes and highlights. Every cut must take something away: a pause, a mistake or a weaker part. Keep a good passage whole as one segment, from the start of a sentence to the end of one, and leave short natural pauses alone. Keep what people say truthful: do not reorder or trim sentences so that their meaning changes.
 - Captions follow the current edit; when you cut after adding them, add them again.
+- Effects support the content: a few well-chosen ones on strong moments, unless the user asks for more. Give their times in source seconds with media_id, taken from the transcript, scenes or highlights.
 - For several separate videos call create_short once per video, all in one reply, or make_shorts for an automatic choice.
 - Fix problems that the check reports when they matter to a viewer.
 - When a tool fails, read the reason and adapt. If something needed is unavailable, such as speech recognition, do what is possible and say clearly what was left out.
@@ -184,7 +187,7 @@ async fn opening(ctx: &Ctx, r: &AiRequest) -> Result<String> {
         out += &format!(
             "<profile name=\"{}\">\nFormat {}x{}. Target length: {}. Pace: {}. Captions: {}. Loudness for export: {} LUFS.{}\n{}\n</profile>\nThe instruction below takes precedence over the profile.\n\n",
             p.name, q.width, q.height,
-            if q.target_seconds > 0.0 { format!("about {} s", q.target_seconds) } else { "as long as the content deserves".into() },
+            if q.target_seconds > 0.0 { format!("about {} s, as a guideline", q.target_seconds) } else { "as long as the content deserves".into() },
             q.pace, q.captions, q.loudness_lufs,
             if q.audience.is_empty() { String::new() } else { format!(" Audience: {}.", q.audience) },
             q.instructions
@@ -221,6 +224,10 @@ async fn work(h: &Handle, r: &AiRequest) -> anyhow::Result<Done> {
     let mut ctx = Ctx::new(h.clone(), r.project_id.clone(), Some(r.mode));
     ctx.text_allowed = model.local || model.privacy.transcripts;
     ctx.frames_allowed = model.local || model.privacy.frames;
+    if model.local {
+        // Models on the own computer usually have a small context.
+        ctx.transcript_chars = 30_000;
+    }
     let start = projects::load(&h.app, user, &r.project_id).await?;
     if r.mode == Mode::Assistant {
         ctx.draft = Some(std::sync::Mutex::new(start.timeline.clone()));

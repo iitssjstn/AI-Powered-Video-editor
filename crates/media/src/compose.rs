@@ -1,7 +1,8 @@
 //! CPU compositor. `frontend/src/engine/compositor.ts` implements the same maths in WebGL;
 //! `frontend/e2e/parity.spec.ts` compares both on real footage.
 
-use cutline_core::{eval::Layer, ColorAdjust};
+use cutline_core::eval::{Fx, Layer};
+use cutline_core::{parse_color, ChromaKey, ColorAdjust};
 use rayon::prelude::*;
 
 /// Straight-alpha RGBA image.
@@ -86,9 +87,162 @@ impl Grade {
     }
 }
 
+/// Pseudo-random number 0-1 from three integers; the shader does exactly the same.
+#[inline]
+fn hash(x: u32, y: u32, z: u32) -> f32 {
+    let mut n = x.wrapping_mul(1597334677) ^ y.wrapping_mul(3812015801) ^ z.wrapping_mul(2798796415);
+    n = (n ^ (n >> 15)).wrapping_mul(2246822519);
+    n ^= n >> 13;
+    (n & 0xff_ffff) as f32 / 16_777_215.0
+}
+
+/// Effects that look up other pixels, change colours or make a colour transparent.
+struct Pixels {
+    fx: Fx,
+    /// Height of the layer divided by its width.
+    aspect: f32,
+    key: Option<Key>,
+    /// Needs samples from other places than the pixel itself.
+    moves: bool,
+    recolors: bool,
+}
+
+struct Key {
+    cb: f32,
+    cr: f32,
+    from: f32,
+    to: f32,
+    /// Strongest channel of the key colour, whose spill is removed.
+    channel: usize,
+}
+
+fn chroma(c: [f32; 3]) -> (f32, f32) {
+    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    ((c[2] - y) / 1.8556, (c[0] - y) / 1.5748)
+}
+
+impl Pixels {
+    fn new(fx: &Fx, key: Option<&ChromaKey>, aspect: f32) -> Self {
+        let key = key.and_then(|k| {
+            let c = parse_color(&k.color)?;
+            let rgb = [0, 1, 2].map(|i| c[i] as f32 / 255.0);
+            let (cb, cr) = chroma(rgb);
+            let from = k.tolerance as f32 * 0.5;
+            let channel = (0..3).max_by(|a, b| rgb[*a].total_cmp(&rgb[*b])).unwrap_or(1);
+            Some(Key { cb, cr, from, to: from + 0.01 + k.softness as f32 * 0.3, channel })
+        });
+        let moves = fx.glitch > 0.0
+            || fx.rgb_split > 0.0
+            || fx.pixelate > 0.0
+            || fx.sharpen > 0.0
+            || fx.mirror >= 0.5;
+        let recolors = fx.flash > 0.0
+            || fx.grain > 0.0
+            || fx.scanlines > 0.0
+            || fx.sepia > 0.0
+            || fx.invert > 0.0
+            || fx.posterize > 0.0;
+        Self { fx: fx.clone(), aspect, key, moves, recolors }
+    }
+
+    #[inline]
+    fn sample(&self, tex: impl Fn(f32, f32) -> [f32; 4], u: f32, v: f32) -> [f32; 4] {
+        if !self.moves {
+            return self.keyed(tex(u, v));
+        }
+        let fx = &self.fx;
+        let (mut x, mut y) = (u, v);
+        if fx.mirror >= 0.5 && x > 0.5 {
+            x = 1.0 - x;
+        }
+        if fx.pixelate > 0.0 {
+            let size = (fx.pixelate as f32 * 0.1).max(0.002);
+            let tall = size / self.aspect;
+            x = ((x / size).floor() + 0.5) * size;
+            y = ((y / tall).floor() + 0.5) * tall;
+        }
+        let mut split = fx.rgb_split as f32 * 0.02;
+        if fx.glitch > 0.0 {
+            let g = fx.glitch as f32;
+            let (band, beat) = ((y * 24.0) as u32, fx.tick / 2);
+            if hash(band, beat, 1) < g * 0.6 {
+                x += (hash(band, beat, 2) - 0.5) * g * 0.3;
+            }
+            split += g * 0.012;
+        }
+        let mut c = tex(x, y);
+        if split > 0.0 {
+            c[0] = tex(x + split, y)[0];
+            c[2] = tex(x - split, y)[2];
+        }
+        if fx.sharpen > 0.0 {
+            let (dy, dx) = (1.0 / 540.0, self.aspect / 540.0);
+            let near = [tex(x - dx, y), tex(x + dx, y), tex(x, y - dy), tex(x, y + dy)];
+            for i in 0..3 {
+                let mean = (near[0][i] + near[1][i] + near[2][i] + near[3][i]) / 4.0;
+                c[i] = (c[i] + fx.sharpen as f32 * 2.0 * (c[i] - mean)).clamp(0.0, 1.0);
+            }
+        }
+        self.keyed(c)
+    }
+
+    #[inline]
+    fn keyed(&self, mut c: [f32; 4]) -> [f32; 4] {
+        if let Some(k) = &self.key {
+            let (cb, cr) = chroma([c[0], c[1], c[2]]);
+            let d = ((cb - k.cb).powi(2) + (cr - k.cr).powi(2)).sqrt();
+            let t = ((d - k.from) / (k.to - k.from)).clamp(0.0, 1.0);
+            c[3] *= t * t * (3.0 - 2.0 * t);
+            let other = c[(k.channel + 1) % 3].max(c[(k.channel + 2) % 3]);
+            c[k.channel] = c[k.channel].min(other);
+        }
+        c
+    }
+
+    #[inline]
+    fn recolor(&self, mut c: [f32; 3], u: f32, v: f32) -> [f32; 3] {
+        if !self.recolors {
+            return c;
+        }
+        let fx = &self.fx;
+        let mix = |a: f32, b: f32, k: f64| a + (b - a) * k as f32;
+        if fx.sepia > 0.0 {
+            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let old = [l * 1.12 + 0.06, l * 0.92 + 0.03, l * 0.7];
+            c = [0, 1, 2].map(|i| mix(c[i], old[i].min(1.0), fx.sepia));
+        }
+        if fx.posterize > 0.0 {
+            let n = 14.0 - 11.0 * fx.posterize as f32;
+            c = c.map(|x| ((x * n + 0.5).floor() / n).clamp(0.0, 1.0));
+        }
+        if fx.invert > 0.0 {
+            c = c.map(|x| mix(x, 1.0 - x, fx.invert));
+        }
+        if fx.scanlines > 0.0 {
+            let k = 0.5 - 0.5 * (v * 180.0 * std::f32::consts::TAU).cos();
+            c = c.map(|x| x * (1.0 - fx.scanlines as f32 * 0.4 * k));
+        }
+        if fx.grain > 0.0 {
+            let n = hash((u * 960.0) as u32, (v * 960.0 * self.aspect) as u32, fx.tick) - 0.5;
+            c = c.map(|x| (x + fx.grain as f32 * 0.4 * n).clamp(0.0, 1.0));
+        }
+        if fx.flash > 0.0 {
+            c = c.map(|x| mix(x, 1.0, fx.flash));
+        }
+        c
+    }
+}
+
 /// Draws `sprite` (already cropped to the layer's visible source area) onto an RGBA canvas.
 /// `ratio` converts project pixels to output pixels.
-pub fn draw(canvas: &mut Sprite, sprite: &Sprite, layer: &Layer, flip: (bool, bool), ratio: f64) {
+pub fn draw(
+    canvas: &mut Sprite,
+    sprite: &Sprite,
+    layer: &Layer,
+    flip: (bool, bool),
+    key: Option<&ChromaKey>,
+    ratio: f64,
+) {
     if sprite.w == 0 || sprite.h == 0 || layer.opacity <= 0.0 {
         return;
     }
@@ -108,6 +262,8 @@ pub fn draw(canvas: &mut Sprite, sprite: &Sprite, layer: &Layer, flip: (bool, bo
         sprite
     };
     let grade = Grade::new(&layer.color, layer.vignette);
+    let pixels = Pixels::new(&layer.fx, key, (h / w) as f32);
+    let plain = grade.neutral && !pixels.recolors && pixels.key.is_none();
     let (cx, cy) = (layer.cx * cw, layer.cy * ch);
     let (sin, cos) = layer.rotation.to_radians().sin_cos();
     let (ex, ey) = ((w * cos.abs() + h * sin.abs()) / 2.0, (w * sin.abs() + h * cos.abs()) / 2.0);
@@ -124,6 +280,7 @@ pub fn draw(canvas: &mut Sprite, sprite: &Sprite, layer: &Layer, flip: (bool, bo
     let (left, top) = (cx - w / 2.0, cy - h / 2.0);
     let near = |a: f64, b: f64| (a - b).abs() < 0.01;
     let aligned = layer.rotation == 0.0
+        && !pixels.moves
         && flip == (false, false)
         && near(w, sprite.w as f64)
         && near(h, sprite.h as f64)
@@ -153,11 +310,16 @@ pub fn draw(canvas: &mut Sprite, sprite: &Sprite, layer: &Layer, flip: (bool, bo
                     continue;
                 }
                 let s = &sprite.data[(sy as usize * sw + sx as usize) * 4..][..4];
-                if grade.neutral && s[3] == 255 && opacity >= 1.0 {
+                if plain && s[3] == 255 && opacity >= 1.0 {
                     dst.copy_from_slice(s);
                     continue;
                 }
-                rgba = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0, s[3] as f32 / 255.0];
+                rgba = pixels.keyed([
+                    s[0] as f32 / 255.0,
+                    s[1] as f32 / 255.0,
+                    s[2] as f32 / 255.0,
+                    s[3] as f32 / 255.0,
+                ]);
                 u = (sx as f32 + 0.5) / sw as f32;
                 v = (sy as f32 + 0.5) / sh as f32;
             } else {
@@ -169,9 +331,13 @@ pub fn draw(canvas: &mut Sprite, sprite: &Sprite, layer: &Layer, flip: (bool, bo
                 }
                 u = lu as f32;
                 v = lv as f32;
-                rgba = bilinear(sprite, if flip.0 { 1.0 - u } else { u }, if flip.1 { 1.0 - v } else { v });
+                let tex = |u: f32, v: f32| {
+                    let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+                    bilinear(sprite, if flip.0 { 1.0 - u } else { u }, if flip.1 { 1.0 - v } else { v })
+                };
+                rgba = pixels.sample(tex, u, v);
             }
-            let c = grade.apply([rgba[0], rgba[1], rgba[2]], u, v);
+            let c = pixels.recolor(grade.apply([rgba[0], rgba[1], rgba[2]], u, v), u, v);
             let a = rgba[3] * opacity;
             for k in 0..3 {
                 dst[k] = (c[k] * 255.0 * a + dst[k] as f32 * (1.0 - a) + 0.5) as u8;

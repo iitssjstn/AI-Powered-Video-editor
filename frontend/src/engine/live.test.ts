@@ -9,7 +9,7 @@ const look = {
   name: "",
   transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, fit: "contain", flip_h: false, flip_v: false, crop_left: 0, crop_top: 0, crop_right: 0, crop_bottom: 0 },
   color: { exposure: 0, brightness: 0, contrast: 0, saturation: 0, temperature: 0, tint: 0, shadows: 0, highlights: 0 },
-  effects: { blur: 0, vignette: 0, fade_in: 0, fade_out: 0 },
+  effects: { blur: 0, vignette: 0, fade_in: 0, fade_out: 0, flash: 0, glitch: 0, shake: 0, rgb_split: 0, pixelate: 0, grain: 0, sharpen: 0, scanlines: 0, sepia: 0, invert: 0, posterize: 0, mirror: 0, blur_background: false },
 } as const;
 const clip = (id: string, start: number, from: number, to: number, muted = false, source = "m"): Clip => ({
   ...look,

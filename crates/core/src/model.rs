@@ -233,6 +233,48 @@ pub struct Effects {
     /// Seconds of fade from/to transparent.
     pub fade_in: f64,
     pub fade_out: f64,
+    // Everything below runs from 0 (off) to 1 (strongest) and can be keyframed.
+    /// Mix with white.
+    pub flash: f64,
+    /// Horizontal slices that jump.
+    pub glitch: f64,
+    /// Camera shake.
+    pub shake: f64,
+    /// Red and blue pulled apart.
+    pub rgb_split: f64,
+    pub pixelate: f64,
+    /// Film grain.
+    pub grain: f64,
+    pub sharpen: f64,
+    /// Lines of an old screen.
+    pub scanlines: f64,
+    pub sepia: f64,
+    pub invert: f64,
+    /// Fewer colours, like a poster.
+    pub posterize: f64,
+    /// Mirror the left half onto the right (from 0.5).
+    pub mirror: f64,
+    /// Fill the empty edges with a blurred, enlarged copy of the picture.
+    pub blur_background: bool,
+    /// Make a colour transparent, such as a green screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<ChromaKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChromaKey {
+    pub color: String,
+    /// How much a colour may differ and still disappear, 0-1.
+    pub tolerance: f64,
+    /// Softness of the edge, 0-1.
+    pub softness: f64,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self { color: "#00b140".into(), tolerance: 0.35, softness: 0.2 }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -280,7 +322,16 @@ pub enum TransitionKind {
     WipeRight,
     SlideLeft,
     SlideRight,
+    SlideUp,
+    SlideDown,
     Zoom,
+    /// Through white.
+    Flash,
+    Blur,
+    Spin,
+    Glitch,
+    /// Fast, blurred slide.
+    Whip,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
@@ -311,6 +362,10 @@ pub enum TextAnimation {
     Fade,
     Pop,
     SlideUp,
+    SlideLeft,
+    Bounce,
+    /// From large to normal.
+    Zoom,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

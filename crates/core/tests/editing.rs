@@ -559,3 +559,111 @@ fn many_random_edits_never_break_a_pair() {
     }
     assert!(done > 300, "only {done} edits were possible");
 }
+
+// --- effects --------------------------------------------------------------------------------------
+
+#[test]
+fn every_effect_is_valid_and_stays_within_its_moment() {
+    let (tl, m) = setup();
+    let base = apply_all(&tl, &[pair("a", 0.0, 0.0, 10.0)], &m).unwrap();
+    let all = serde_json::json!(schemars::schema_for!(effects::Preset));
+    let mut names: Vec<String> = vec![];
+    let mut collect = |v: &serde_json::Value| {
+        names.extend(v.as_array().into_iter().flatten().map(|x| x.as_str().unwrap().to_string()))
+    };
+    collect(&all["enum"]);
+    for o in all["oneOf"].as_array().into_iter().flatten() {
+        collect(&o["enum"]);
+    }
+    assert!(names.len() > 25, "{names:?}");
+    for name in names {
+        let effect: effects::Preset = serde_json::from_value(serde_json::json!(name)).unwrap();
+        let go =
+            |start, end| Command::ApplyEffect { effect, strength: Some(1.0), clip_ids: None, start, end };
+        let whole = apply_all(&base, &[go(None, None)], &m).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let part =
+            apply_all(&base, &[go(Some(4.0), Some(6.0))], &m).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let differs = |tl: &Timeline, t: f64| {
+            let strip = |tl: &Timeline| {
+                let mut l = layers(tl, &m, t);
+                l.iter_mut().for_each(|l| l.fx.tick = 0);
+                (l, tl.tracks[0].clips[0].effects.chroma_key.clone())
+            };
+            strip(tl) != strip(&base)
+        };
+        if name == "none" {
+            assert_eq!(whole, base);
+            continue;
+        }
+        assert!((0..20).any(|i| differs(&whole, i as f64 / 2.0)), "{name} changes the picture");
+        // These belong to a whole clip.
+        if ["blur_background", "green_screen"].contains(&name.as_str()) {
+            continue;
+        }
+        assert!((0..20).any(|i| differs(&part, 4.0 + i as f64 / 10.0)), "{name} changes its moment");
+        for t in [0.0, 2.0, 3.9, 6.0, 8.0, 9.9] {
+            assert!(!differs(&part, t), "{name} at {t} s leaves the rest alone");
+        }
+        // Taking it off gives the original back.
+        let clean = Command::ApplyEffect {
+            effect: effects::Preset::None,
+            strength: None,
+            clip_ids: None,
+            start: None,
+            end: None,
+        };
+        assert_eq!(apply_all(&whole, &[clean], &m).unwrap().tracks[0], base.tracks[0], "{name}");
+    }
+}
+
+#[test]
+fn effects_at_several_moments_do_not_disturb_each_other() {
+    let (tl, m) = setup();
+    let at = |effect, start: f64, end: f64| Command::ApplyEffect {
+        effect,
+        strength: Some(1.0),
+        clip_ids: None,
+        start: Some(start),
+        end: Some(end),
+    };
+    use effects::Preset::{Glitch, PunchIn, Shake};
+    let zoom = Command::SetKeyframes {
+        clip_id: "a".into(),
+        property: "scale".into(),
+        keyframes: vec![
+            Keyframe { time: 0.0, value: 1.0, easing: Easing::Linear },
+            Keyframe { time: 10.0, value: 2.0, easing: Easing::Linear },
+        ],
+    };
+    let tl = apply_all(
+        &tl,
+        &[
+            pair("a", 0.0, 0.0, 10.0),
+            zoom,
+            at(Glitch, 1.0, 1.5),
+            at(PunchIn, 2.0, 3.0),
+            at(Glitch, 7.0, 7.5),
+            at(Shake, 7.2, 7.8),
+        ],
+        &m,
+    )
+    .unwrap();
+    let see = |t: f64| layers(&tl, &m, t).remove(0);
+    assert_eq!([0.5, 1.2, 1.6, 7.2, 7.6].map(|t| see(t).fx.glitch), [0.0, 1.0, 0.0, 1.0, 0.0]);
+    // The slow zoom that was already there continues before and after the punch-in.
+    for (t, want) in [(1.0, 1.1), (3.5, 1.35), (6.0, 1.6)] {
+        assert!((see(t).scale - want).abs() < 1e-6, "scale at {t}: {}", see(t).scale);
+    }
+    assert!(see(2.5).scale > 1.6);
+    // The effect also survives a cut through the middle.
+    let cut = apply_all(&tl, &[Command::Split { time: 7.3, clip_ids: None }], &m).unwrap();
+    for t in [7.1, 7.25, 7.35, 7.45, 7.6] {
+        let (a, b) = (see(t), layers(&cut, &m, t).remove(0));
+        assert!(
+            (a.fx.glitch - b.fx.glitch).abs() < 1e-9
+                && (a.cx - b.cx).abs() < 1e-6
+                && (a.scale - b.scale).abs() < 1e-6,
+            "{t}"
+        );
+    }
+}

@@ -8,7 +8,7 @@ import type { ChatMessage, Plan, Task, Usage } from "../types";
 const TOOLS: Record<string, string> = {
   list_media: "Media bekeken", analyze_media: "Media geanalyseerd", get_analysis: "Analyse gelezen", get_transcript: "Transcript gelezen", search_transcript: "In spraak gezocht",
   find_highlights: "Hoogtepunten gezocht", view_source_frames: "Beelden bekeken", view_timeline_frames: "Resultaat bekeken", get_timeline: "Tijdlijn bekeken", check_result: "Resultaat gecontroleerd",
-  edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", build_montage: "Montage samengesteld", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
+  edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", add_effects: "Effecten toegevoegd", auto_effects: "Effecten geplaatst", build_montage: "Montage samengesteld", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
   reframe: "Beeldformaat aangepast", enhance_audio: "Geluid verbeterd", duck_music: "Muziek afgestemd op spraak", auto_zoom: "Ingezoomd", create_short: "Losse video gemaakt",
   make_shorts: "Shorts gemaakt", auto_highlights: "Hoogtepunten gemonteerd", start_export: "Export gestart", propose_plan: "Plan gemaakt",
 };
@@ -23,6 +23,8 @@ const QUICK: [string, string, object][] = [
   ["Geluid verbeteren", "enhance_audio", {}],
   ["Verticaal maken", "reframe", { width: 1080, height: 1920 }],
   ["Inzoomen op knippen", "auto_zoom", {}],
+  ["Effecten toevoegen", "auto_effects", { style: "dynamic" }],
+  ["Wilde effecten", "auto_effects", { style: "wild" }],
   ["Hoogtepunten (3 min)", "auto_highlights", {}],
   ["3 shorts maken", "make_shorts", {}],
   ["Resultaat controleren", "check_result", {}],

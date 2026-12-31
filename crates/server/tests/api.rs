@@ -538,7 +538,7 @@ async fn a_whole_edit_takes_two_requests() {
         seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
     assert!(!result.contains("Overgeslagen"), "{result}");
     let p = s.get(&format!("/projects/{id}")).await;
-    assert!((p["duration"].as_f64().unwrap() - 8.7).abs() < 0.4, "{}", p["duration"]);
+    assert!((p["duration"].as_f64().unwrap() - 9.1).abs() < 0.2, "{}", p["duration"]);
     assert_eq!(p["timeline"]["settings"]["height"], 640);
     let tracks = p["timeline"]["tracks"].as_array().unwrap();
     let on = |kind: &str| {
@@ -566,6 +566,91 @@ async fn a_whole_edit_takes_two_requests() {
         .map(|r| r["label"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(labels.len(), 6, "{labels:?}");
+}
+
+#[tokio::test]
+async fn effects_follow_the_source_and_can_be_placed_automatically() {
+    let s = Server::new("effects").await;
+    let (id, media) = s.project().await;
+    // After this cut, second 6 of the recording is at second 4 of the video.
+    s.edit(&id, json!([{"type": "delete_ranges", "ranges": [{"start": 1.0, "end": 3.0}]}])).await;
+    let pictures = || async {
+        let p = s.get(&format!("/projects/{id}")).await;
+        p["timeline"]["tracks"][0]["clips"].as_array().unwrap().clone()
+    };
+    let list = json!({"effects": [
+        {"effect": "film"},
+        {"effect": "glitch", "strength": 1.0, "media_id": media, "start": 6.0, "end": 6.5}]});
+    let t = s.tool(&id, "add_effects", list).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let clips = pictures().await;
+    assert!(clips.iter().all(|c| c["effects"]["grain"].as_f64().unwrap() > 0.0), "the look is everywhere");
+    let keys = clips[1]["keyframes"]["glitch"].as_array().unwrap();
+    let on = keys.iter().find(|k| k["value"] == 1.0).unwrap();
+    let at = clips[1]["start"].as_f64().unwrap() + on["time"].as_f64().unwrap();
+    assert!((at - 4.0).abs() < 0.05, "the glitch starts at {at}");
+    assert!(clips[0]["keyframes"]["glitch"].is_null());
+
+    let gone = json!({"effects": [{"effect": "glitch", "media_id": media, "start": 1.5, "end": 2.5}]});
+    assert_eq!(s.tool(&id, "add_effects", gone).await["status"], "failed", "this moment was cut out");
+
+    s.tool(&id, "add_effects", json!({"effects": [{"effect": "none"}]})).await;
+    assert!(pictures()
+        .await
+        .iter()
+        .all(|c| c["effects"]["grain"] == 0.0 && c["keyframes"]["glitch"].is_null()));
+    for style in ["subtle", "dynamic", "wild"] {
+        let t = s.tool(&id, "auto_effects", json!({"style": style})).await;
+        assert_eq!(t["status"], "completed", "{style}: {t}");
+    }
+    let clips = pictures().await;
+    assert!(clips.iter().any(|c| c["keyframes"].as_object().is_some_and(|k| !k.is_empty())));
+    assert!(!clips[1]["transition_in"].is_null(), "the cut got a transition");
+    let frame = s.http.get(format!("{}/projects/{id}/frame?t=4.1&height=180", s.base)).send().await.unwrap();
+    assert!(frame.status().is_success() && frame.bytes().await.unwrap().len() > 1000);
+}
+
+/// Cuts only where something goes, whole words, and an ending that is an ending.
+#[tokio::test]
+async fn parts_follow_the_speech_and_the_video_ends_well() {
+    let s = Server::new("speech_cuts").await;
+    let (id, media) = s.project().await;
+    s.ok("PUT", &format!("/media/{media}/transcript"), transcript()).await;
+    let analyze = json!({"media_ids": [media], "stages": ["visual"]});
+    s.wait(&s.ok("POST", "/media/analyze", analyze).await).await;
+    let ranges = || async {
+        let p = s.get(&format!("/projects/{id}")).await;
+        let clips = p["timeline"]["tracks"][0]["clips"].as_array().unwrap().clone();
+        clips
+            .iter()
+            .map(|c| {
+                let from = c["source_in"].as_f64().or(c["content"]["source_in"].as_f64()).unwrap();
+                (from, from + c["duration"].as_f64().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let part = |start: f64, end: f64| json!({"media_id": media, "start": start, "end": end});
+    // Two parts that follow each other are one; the ending stops halfway its last word.
+    let edit = json!({"segments": [part(0.2, 1.2), part(1.4, 2.9), part(5.2, 6.5)], "ending": part(5.2, 6.5), "target_seconds": 5.5});
+    let t = s.tool(&id, "edit_video", edit).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let r = ranges().await;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r[0].0 < 0.2 && (2.99..3.4).contains(&r[0].1), "{r:?}");
+    assert!((4.8..5.2).contains(&r[1].0) && (7.05..7.4).contains(&r[1].1), "{r:?}");
+    let text = t["result"].to_string();
+    assert!(
+        text.contains("Laatste woorden") && text.contains("monteren!") && !text.contains("wijkt"),
+        "{text}"
+    );
+
+    // Exact times stay possible for programs that know what they want.
+    let exact = json!({"segments": [part(0.5, 1.0), part(1.0, 2.0)], "exact": true});
+    s.tool(&id, "build_montage", exact).await;
+    let r = ranges().await;
+    assert!(r.len() == 2 && (r[0].0 - 0.5).abs() < 0.04 && (r[1].1 - 2.0).abs() < 0.04, "{r:?}");
+    let t = s.tool(&id, "check_result", json!({})).await;
+    assert!(t["result"].to_string().contains("midden in een zin"), "{t}");
 }
 
 #[tokio::test]

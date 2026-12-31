@@ -366,7 +366,7 @@ export class Player {
       const tf = clip.transform;
       const flip: [boolean, boolean] = [tf.flip_h, tf.flip_v];
       const c = clip.content;
-      if (c.type === "solid") items.push({ layer: l, key: c.color, source: parseColor(c.color), crop: [0, 0, 1, 1], flip });
+      if (c.type === "solid") items.push({ layer: l, key: c.color, source: parseColor(c.color), crop: [0, 0, 1, 1], flip, key_color: clip.effects.chroma_key });
       else if (c.type === "text") {
         const s = this.sprite(clip, l.active_word);
         if (!s) {
@@ -379,11 +379,11 @@ export class Player {
         const crop: Drawable["crop"] = [tf.crop_left, tf.crop_top, 1 - tf.crop_left - tf.crop_right, 1 - tf.crop_top - tf.crop_bottom];
         if (this.media.get(c.media_id)?.kind === "image") {
           const img = this.image(c.media_id);
-          if (img) items.push({ layer: l, key: c.media_id, source: img, crop, flip });
+          if (img) items.push({ layer: l, key: c.media_id, source: img, crop, flip, key_color: clip.effects.chroma_key });
           else complete = false;
         } else {
           const v = this.voices.get(clip.id)?.video;
-          if (v && v.readyState >= 2) items.push({ layer: l, key: null, source: v, crop, flip });
+          if (v && v.readyState >= 2) items.push({ layer: l, key: null, source: v, crop, flip, key_color: clip.effects.chroma_key });
           if (!v || v.readyState < 2 || (!this.playing && v.seeking)) complete = false;
         }
       }

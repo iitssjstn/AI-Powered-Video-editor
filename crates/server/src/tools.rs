@@ -18,10 +18,11 @@ use cutline_ai::agent::{ToolOutput, Toolbox};
 use cutline_ai::{Message, Part, ToolDef};
 use cutline_core::captions::{self, CaptionOptions};
 use cutline_core::command::TimeRange;
+use cutline_core::effects::Preset;
 use cutline_core::*;
-use cutline_media::analyze::{AudioAnalysis, Repeat, VisualAnalysis};
+use cutline_media::analyze::{AudioAnalysis, Repeat, Span, VisualAnalysis};
 use cutline_media::render::ExportSettings;
-use cutline_media::{audio, highlights};
+use cutline_media::{audio, highlights, speech};
 use schemars::{gen::SchemaSettings, JsonSchema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,8 @@ pub struct Ctx {
     pub created: Mutex<Vec<Value>>,
     pub exports: Mutex<Vec<String>>,
     pub text_allowed: bool,
+    /// How much transcript fits in the first message.
+    pub transcript_chars: usize,
     pub frames_allowed: bool,
 }
 
@@ -176,8 +179,12 @@ struct Segment {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MontageIn {
-    /// Source parts in the order they should appear.
+    /// Source parts in the order they should appear. Edges move a little so that words stay
+    /// whole, and parts that practically follow each other become one.
     segments: Vec<Segment>,
+    /// Use the times exactly as given.
+    #[serde(default)]
+    exact: bool,
     /// Transition between segments; omit for hard cuts.
     transition: Option<Transition>,
     /// Clear the timeline first (default) or append to the main track.
@@ -188,17 +195,55 @@ fn yes() -> bool {
     true
 }
 
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EffectIn {
+    effect: Preset,
+    /// 0-1, default 0.5.
+    strength: Option<f64>,
+    /// When given, start and end are times in this source, as in its transcript. Otherwise they
+    /// are times on the timeline.
+    media_id: Option<String>,
+    /// Leave start and end out for the whole video. Short effects such as glitch, shake and
+    /// flash work best for 0.3-1 second, punch_in for 1-2 seconds.
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EffectsIn {
+    effects: Vec<EffectIn>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct AutoEffectsIn {
+    /// subtle, dynamic or wild.
+    style: String,
+}
+impl Default for AutoEffectsIn {
+    fn default() -> Self {
+        Self { style: "dynamic".into() }
+    }
+}
+
 /// A whole edit in one go.
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct VideoIn {
-    /// Source parts in the wanted order. Omit to continue with the current timeline.
+    /// Choose this first: the part the video closes with, such as a goodbye, conclusion, result or
+    /// the last strong moment with its reaction. It is placed after the segments.
+    ending: Option<Segment>,
+    /// Source parts in the wanted order, leading up to the ending. Omit to continue with the
+    /// current timeline. One good passage is one segment: only start a new one where something is
+    /// left out.
     segments: Option<Vec<Segment>>,
     /// Transition between segments; omit for hard cuts.
     transition: Option<Transition>,
     /// Cut out pauses.
     remove_silences: bool,
-    /// Shortest pause to remove, default 0.6.
+    /// Shortest pause to remove, default 0.8.
     silence_seconds: Option<f64>,
     /// Remove sentences that are said again right after.
     remove_repeats: bool,
@@ -209,9 +254,14 @@ struct VideoIn {
     /// New canvas size, for example 1080 and 1920 for vertical. Faces stay in view.
     width: Option<u32>,
     height: Option<u32>,
+    /// Looks, effects and movements at chosen moments, or for the whole video.
+    effects: Vec<EffectIn>,
+    /// subtle, dynamic or wild: place effects and transitions automatically on loud moments and
+    /// cuts. Omit for none.
+    auto_effects: Option<String>,
     /// clean, bold or karaoke. Omit for none.
     captions: Option<String>,
-    /// Wanted length in seconds, to check the result against.
+    /// Wanted length in seconds. A guideline: a good ending matters more.
     target_seconds: Option<f64>,
 }
 
@@ -220,12 +270,12 @@ struct VideoIn {
 struct SilenceIn {
     /// Shortest pause to remove.
     min_seconds: f64,
-    /// Quiet time to keep on each side of a cut.
-    padding: f64,
+    /// Quiet time to keep on each side of a cut. By default 0.25 after speech and 0.15 before it.
+    padding: Option<f64>,
 }
 impl Default for SilenceIn {
     fn default() -> Self {
-        Self { min_seconds: 0.6, padding: 0.12 }
+        Self { min_seconds: 0.8, padding: None }
     }
 }
 
@@ -365,9 +415,10 @@ add_media{track_id,media_id,start?,source_in,source_out?,mode?:overwrite|insert,
 add_clip{track_id,clip:{start,duration,content:{type:"text",text,style?}|{type:"solid",color},transform?,effects?},mode?}
 remove_clips{clip_ids,ripple?} move_clip{clip_id,track_id?,start,mode?} trim_clip{clip_id,start?,end?,ripple?} split{time,clip_ids?} merge_clips{clip_ids} set_speed{clip_id,speed,ripple?}
 delete_ranges{ranges:[{start,end}],ripple?,track_ids?} (cuts all tracks in sync)
-update_clips{clip_ids,patch:{name?,transform?:{x,y,scale,rotation,opacity,fit:contain|cover,flip_h,crop_left,crop_top,crop_right,crop_bottom},color?:{exposure,brightness,contrast,saturation,temperature,tint,shadows,highlights} (all -1..1),effects?:{blur,vignette,fade_in,fade_out},audio?:{muted,volume_db,pan,fade_in,fade_out,processing:{denoise,voice_enhance,normalize}},text?,style?:{font:Inter|Montserrat|Anton|"Bebas Neue",size,weight,italic,uppercase,align,color,highlight_color,outline_color,outline_width,box_color,shadow,max_width,animation:none|fade|pop|slide_up}}}
-set_keyframes{clip_id,property:x|y|scale|rotation|opacity|volume_db|pan|blur|exposure|brightness|contrast|saturation|temperature,keyframes:[{time (from clip start),value,easing?:linear|hold|ease_in|ease_out|ease_in_out}]}
-set_transition{clip_id,transition:{kind:crossfade|dip|wipe_left|wipe_right|slide_left|slide_right|zoom,duration}|null} (at the start of the clip)
+update_clips{clip_ids,patch:{name?,transform?:{x,y,scale,rotation,opacity,fit:contain|cover,flip_h,crop_left,crop_top,crop_right,crop_bottom},color?:{exposure,brightness,contrast,saturation,temperature,tint,shadows,highlights} (all -1..1),effects?:{blur (0-60),fade_in,fade_out,vignette,flash,glitch,shake,rgb_split,pixelate,grain,sharpen,scanlines,sepia,invert,posterize,mirror (0-1),blur_background:bool,chroma_key:{color,tolerance,softness}},audio?:{muted,volume_db,pan,fade_in,fade_out,processing:{denoise,voice_enhance,normalize}},text?,style?:{font:Inter|Montserrat|Anton|"Bebas Neue",size,weight,italic,uppercase,align,color,highlight_color,outline_color,outline_width,box_color,shadow,max_width,animation:none|fade|pop|bounce|zoom|slide_up|slide_left}}}
+set_keyframes{clip_id,property:x|y|scale|rotation|opacity|volume_db|pan|any effect above|exposure|brightness|contrast|saturation|temperature,keyframes:[{time (from clip start),value,easing?:linear|hold|ease_in|ease_out|ease_in_out}]}
+apply_effect{effect,strength?,clip_ids?,start?,end?} (see add_effects for the names; without clip_ids all pictures, with start and end only that moment)
+set_transition{clip_id,transition:{kind:crossfade|dip|flash|blur|zoom|spin|glitch|whip|wipe_left|wipe_right|slide_left|slide_right|slide_up|slide_down,duration}|null} (at the start of the clip)
 set_link{clip_ids,linked:bool} detach_audio{clip_id,track_id?} set_settings{width?,height?,fps_num?,fps_den?,background?,master_volume_db?} add_marker{time,label,color?} remove_marker{marker_id} add_captions{cues:[{start,end,text}],track_id?,style?,y?,replace?}"##;
 
 struct Spec {
@@ -389,7 +440,7 @@ fn schema<T: JsonSchema>() -> Value {
     v
 }
 
-const SPECS: [Spec; 24] = [
+const SPECS: [Spec; 26] = [
     Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
     Spec { name: "analyze_media", description: "Run analysis that is still missing and wait for it. Results are cached. Stages descriptions and moments use a language model and cost tokens.", schema: schema::<AnalyzeIn>, edits: false },
     Spec { name: "get_analysis", description: "Scenes, silences, people, objects, speakers, repeats, descriptions and important moments of one source, summarised.", schema: schema::<MediaIn>, edits: false },
@@ -402,7 +453,7 @@ const SPECS: [Spec; 24] = [
     Spec { name: "check_result", description: "Check the edit: length, gaps, very short clips, captions, dark frames and loudness. Use before finishing.", schema: schema::<CheckIn>, edits: false },
     Spec {
         name: "edit_video",
-        description: "Carry out a whole edit in one call: choose parts, remove silences and repeats, zoom, sound, format and captions, in the right order, and check the result. Prefer this over separate calls. Steps that are impossible are skipped and reported.",
+        description: "Carry out a whole edit in one call: choose the ending and the parts that lead to it, remove silences and repeats, zoom, sound, format and captions, in the right order, and check the result. Prefer this over separate calls. Steps that are impossible are skipped and reported.",
         schema: schema::<VideoIn>,
         edits: true,
     },
@@ -415,6 +466,18 @@ const SPECS: [Spec; 24] = [
     Spec { name: "enhance_audio", description: "Reduce background noise, improve speech and even out loudness.", schema: schema::<EnhanceIn>, edits: true },
     Spec { name: "duck_music", description: "Lower the music on a track while someone speaks.", schema: schema::<DuckIn>, edits: true },
     Spec { name: "auto_zoom", description: "Punch in on every other clip for more pace, centred on a face when known.", schema: schema::<ZoomIn>, edits: true },
+    Spec {
+        name: "add_effects",
+        description: "Add looks (film, warm, cool, vivid, faded, black_white, sepia, vhs, dream, horror, poster), effects (glitch, shake, flash, rgb_split, pixelate, grain, blur, sharpen, vignette, invert, mirror, blur_background, green_screen) and movements (zoom_in, zoom_out, punch_in, pan_left, pan_right, spin), for a moment or the whole video. none removes them.",
+        schema: schema::<EffectsIn>,
+        edits: true,
+    },
+    Spec {
+        name: "auto_effects",
+        description: "Place effects and transitions automatically on loud moments and cuts.",
+        schema: schema::<AutoEffectsIn>,
+        edits: true,
+    },
     Spec { name: "create_short", description: "Make a separate project, such as a vertical video, from source parts. The current timeline stays as it is.", schema: schema::<ShortIn>, edits: true },
     Spec { name: "make_shorts", description: "Automatically make several vertical videos from the best moments, each as a separate project.", schema: schema::<MakeShortsIn>, edits: true },
     Spec { name: "auto_highlights", description: "Automatically replace the timeline with the best moments in chronological order.", schema: schema::<AutoHighlightsIn>, edits: true },
@@ -474,6 +537,7 @@ impl Ctx {
             created: Default::default(),
             exports: Default::default(),
             text_allowed: true,
+            transcript_chars: 90_000,
             frames_allowed: true,
         }
     }
@@ -546,6 +610,11 @@ impl Ctx {
             "enhance_audio" => self.enhance(parse(input)?).await,
             "duck_music" => self.duck(parse(input)?).await,
             "auto_zoom" => self.zoom(parse(input)?).await,
+            "add_effects" => {
+                let i: EffectsIn = parse(input)?;
+                self.effects(i.effects).await
+            }
+            "auto_effects" => self.auto_effects(parse(input)?).await,
             "create_short" => self.short(parse(input)?).await,
             "make_shorts" => self.make_shorts(parse(input)?).await,
             "auto_highlights" => self.auto_highlights(parse(input)?).await,
@@ -985,15 +1054,24 @@ impl Ctx {
         list: &[Segment],
         transition: &Option<Transition>,
         mut at: f64,
+        exact: bool,
     ) -> Result<Vec<Command>> {
         if list.is_empty() || list.len() > 2000 {
             return Err(bad("geef 1 tot 2000 fragmenten op"));
         }
-        let mut out = vec![];
+        /// A part, and where it was asked to end.
+        struct PartOf {
+            media: Uuid,
+            span: Span,
+            asked: f64,
+        }
+        let mut speech: HashMap<Uuid, (Vec<Span>, Vec<Word>)> = HashMap::new();
+        let mut parts: Vec<PartOf> = vec![];
         for (n, s) in list.iter().enumerate() {
             let m = self.medium(&s.media_id).await?;
             let i = &m.probe.info;
-            let end = if i.kind == MediaKind::Image { s.end } else { s.end.min(i.duration) };
+            let still = i.kind == MediaKind::Image;
+            let end = if still { s.end } else { s.end.min(i.duration) };
             if !(s.start >= 0.0 && end > s.start) {
                 return Err(bad(format!(
                     "fragment {} valt buiten het bestand (0-{} s)",
@@ -1001,12 +1079,43 @@ impl Ctx {
                     t(i.duration)
                 )));
             }
-            let id = derived_id("c", &format!("{track}{n}{}{}{at}", s.media_id, s.start));
+            let media = m.uuid();
+            let mut span = Span { start: s.start, end };
+            if !exact && !still {
+                if let std::collections::hash_map::Entry::Vacant(e) = speech.entry(media) {
+                    let words = media::words(self.app(), &m.id).await?;
+                    let audio = self.analysis::<AudioAnalysis>(&m.id, "audio").await?;
+                    e.insert((audio.map_or(vec![], |a| speech::pauses(&a, &words)), words));
+                }
+                let (pauses, words) = &speech[&media];
+                if n + 1 == list.len() {
+                    span.end = speech::finish(span.start, end, words).min(i.duration);
+                }
+                span = speech::fit(&span, i.duration, pauses, words);
+                if let Some(p) = parts.last_mut().filter(|p| p.media == media && s.start >= p.asked - 0.3) {
+                    if transition.is_none() && speech::continuous(p.span.end, span.start, words) {
+                        p.span.end = p.span.end.max(span.end);
+                        p.asked = end;
+                        continue;
+                    }
+                    if span.start < p.span.end {
+                        // Both reach into the same pause: they share it.
+                        let middle = (span.start + p.span.end) / 2.0;
+                        (p.span.end, span.start) = (middle, middle);
+                    }
+                }
+            }
+            parts.push(PartOf { media, span, asked: end });
+        }
+        let mut out = vec![];
+        for (n, p) in parts.iter().enumerate() {
+            let (s, end) = (&p.span, p.span.end);
+            let id = derived_id("c", &format!("{track}{n}{}{}{at}", p.media, s.start));
             // The same length calculation as the command itself, so clips stay adjacent.
             let frames = ((end - s.start) * tl.settings.fps() + 1e-3).floor().max(1.0) as i64;
             out.push(Command::AddMedia {
                 track_id: track.into(),
-                media_id: m.uuid(),
+                media_id: p.media,
                 start: Some(at),
                 source_in: s.start,
                 source_out: Some(end),
@@ -1038,15 +1147,24 @@ impl Ctx {
             });
         }
         let at = if i.replace { 0.0 } else { track.end() };
-        c.extend(self.segments(&tl, &track.id, &i.segments, &i.transition, at).await?);
+        c.extend(self.segments(&tl, &track.id, &i.segments, &i.transition, at, i.exact).await?);
         self.apply("Montage samengesteld", c).await
     }
 
     async fn edit_video(&self, i: VideoIn) -> Out {
         let mut report = vec![];
         // Without the chosen parts the rest makes no sense, so that step has to succeed.
-        if let Some(segments) = i.segments {
-            let m = MontageIn { segments, transition: i.transition, replace: true };
+        if let Some(mut segments) = i.segments {
+            if let Some(e) = i.ending {
+                let shared = |s: &Segment| s.end.min(e.end) - s.start.max(e.start);
+                segments.retain(|s| s.media_id != e.media_id || shared(s) < (s.end - s.start) * 0.5);
+                if let Some(l) = segments.last_mut().filter(|l| l.media_id == e.media_id && l.start < e.start)
+                {
+                    l.end = l.end.min(e.start);
+                }
+                segments.push(e);
+            }
+            let m = MontageIn { segments, transition: i.transition, replace: true, exact: false };
             report.push(self.montage(m).await?.text);
         }
         let mut note = |step: &str, r: Out| {
@@ -1059,7 +1177,7 @@ impl Ctx {
             note("herhalingen", self.remove_repeats().await);
         }
         if i.remove_silences {
-            let min_seconds = i.silence_seconds.unwrap_or(0.6);
+            let min_seconds = i.silence_seconds.unwrap_or(SilenceIn::default().min_seconds);
             note("stiltes", self.remove_silences(SilenceIn { min_seconds, ..Default::default() }).await);
         }
         if let (Some(width), Some(height)) = (i.width, i.height) {
@@ -1070,6 +1188,12 @@ impl Ctx {
         }
         if i.enhance_audio {
             note("geluid", self.enhance(EnhanceIn::default()).await);
+        }
+        if !i.effects.is_empty() {
+            note("effecten", self.effects(i.effects).await);
+        }
+        if let Some(style) = i.auto_effects.filter(|c| c != "none") {
+            note("automatische effecten", self.auto_effects(AutoEffectsIn { style }).await);
         }
         if let Some(style) = i.captions.filter(|c| c != "none") {
             note("ondertiteling", self.captions(CaptionsIn { style }).await);
@@ -1086,25 +1210,43 @@ impl Ctx {
     /// it piece by piece: every question costs a request.
     pub async fn briefing(&self) -> Result<String> {
         /// Longer footage is analysed when the model asks for it, because it can take a while.
-        const PREPARE_SECONDS: f64 = 1800.0;
-        const TRANSCRIPT_CHARS: usize = 30_000;
+        const PREPARE_SECONDS: f64 = 3.0 * 3600.0;
+        /// Finding faces and voices only happens in advance when it is quick.
+        const DETAILS_SECONDS: f64 = 1800.0;
         let media: Vec<Media> =
             self.media().await?.into_iter().filter(|m| m.probe.info.kind != MediaKind::Image).collect();
         let total: f64 = media.iter().map(|m| m.probe.info.duration).sum();
         if !media.is_empty() && total <= PREPARE_SECONDS {
             let ids = media.iter().map(|m| m.id.clone()).collect();
-            self.ensure(ids, vec![Stage::Visual, Stage::Transcript, Stage::Detect, Stage::Speakers]).await?;
+            let mut stages = vec![Stage::Visual, Stage::Transcript];
+            if total <= DETAILS_SECONDS {
+                stages.extend([Stage::Detect, Stage::Speakers]);
+            }
+            self.ensure(ids, stages).await?;
         }
         let mut out = format!("<media>\n{}</media>\n\n", self.list_media().await?.text);
-        let mut left = TRANSCRIPT_CHARS;
+        let mut left = self.transcript_chars;
         for m in &media {
             let analysis = self.get_analysis(MediaIn { media_id: m.id.clone() }).await?.text;
             out += &format!("<analysis media_id=\"{}\">\n{analysis}", m.id);
-            if m.probe.info.duration > 60.0 {
-                let seconds = (m.probe.info.duration / 20.0).clamp(6.0, 30.0);
-                for h in self.best(m, 12, seconds).await? {
+            let duration = m.probe.info.duration;
+            if duration > 60.0 {
+                let seconds = (duration / 20.0).clamp(6.0, 30.0);
+                let count = (duration / 60.0).clamp(12.0, 60.0) as usize;
+                let mut best = self.best(m, count, seconds).await?;
+                let words = media::words(self.app(), &m.id).await?;
+                let ends = highlights::endings(duration, &best, &words);
+                best.sort_by(|a, b| a.start.total_cmp(&b.start));
+                for h in best {
                     let (a, b) = (t(h.start), t(h.end));
                     out += &format!("Highlight {a}-{b} score {:.2}: {}\n", h.score, h.reasons.join(", "));
+                }
+                for e in ends {
+                    out += &format!("Possible ending {}-{}: {}", t(e.start), t(e.end), e.reasons.join(", "));
+                    if self.text_allowed && !e.transcript.is_empty() {
+                        out += &format!(" \"{}\"", e.transcript.chars().take(160).collect::<String>());
+                    }
+                    out.push('\n');
                 }
             }
             out += "</analysis>\n";
@@ -1116,22 +1258,42 @@ impl Ctx {
                 continue;
             }
             let speakers = self.analysis::<Value>(&m.id, "speakers").await?;
-            let text = transcript_lines(&words, speakers.as_ref()).join("\n");
-            if text.len() <= left {
-                left -= text.len();
-                out += &format!("<transcript media_id=\"{}\">\n{text}\n</transcript>\n", m.id);
-            } else {
-                out += &format!(
-                    "The transcript of {} is too long to include; read parts with get_transcript.\n",
-                    m.id
-                );
+            let lines = transcript_lines(&words, speakers.as_ref());
+            let size: usize = lines.iter().map(|l| l.len() + 1).sum();
+            if size <= left {
+                left -= size;
+                out += &format!("<transcript media_id=\"{}\">\n{}\n</transcript>\n", m.id, lines.join("\n"));
+                continue;
             }
+            // Too long: the beginning and the end say most about how the video can open and close.
+            let take = |lines: &mut dyn Iterator<Item = &String>, room: usize| {
+                let mut used = 0;
+                lines
+                    .take_while(|l| {
+                        used += l.len() + 1;
+                        used <= room
+                    })
+                    .count()
+            };
+            let head = take(&mut lines.iter(), left / 2);
+            let tail = take(&mut lines[head..].iter().rev(), left / 2);
+            left = 0;
+            out += &format!(
+                "<transcript media_id=\"{}\">\n{}\n[{} lines left out here; read them with get_transcript]\n{}\n</transcript>\n",
+                m.id,
+                lines[..head].join("\n"),
+                lines.len() - head - tail,
+                lines[lines.len() - tail..].join("\n")
+            );
         }
         Ok(out)
     }
 
     async fn remove_silences(&self, i: SilenceIn) -> Out {
-        if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&i.padding) {
+        /// A cut that takes away less than this is only a hiccup.
+        const WORTHWHILE: f64 = 0.25;
+        let (after, before) = i.padding.map_or((speech::AFTER, speech::BEFORE), |p| (p, p));
+        if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&after) {
             return Err(bad("min_seconds moet 0,1 tot 60 zijn en padding 0 tot 5"));
         }
         let tl = self.timeline().await?;
@@ -1140,21 +1302,21 @@ impl Ctx {
         let n = s.frame(tl.duration()) as usize;
         let (mut covered, mut loud) = (vec![false; n], vec![false; n]);
         // Only what carries the story counts; music must not hide pauses.
-        let mut cache: HashMap<Uuid, Option<AudioAnalysis>> = HashMap::new();
+        let mut cache: HashMap<Uuid, Vec<Span>> = HashMap::new();
         for c in captions::voice_clips(&tl, &catalog) {
             let id = c.media_id().unwrap_or_default();
             if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(id) {
-                e.insert(self.analysis(&id.to_string(), "audio").await?);
+                let words = media::words(self.app(), &id.to_string()).await?;
+                let audio = self.analysis::<AudioAnalysis>(&id.to_string(), "audio").await?;
+                e.insert(audio.map_or(vec![], |a| speech::pauses(&a, &words)));
             }
             let (a, b) = (s.frame(c.start) as usize, (s.frame(c.end()) as usize).min(n));
             covered[a..b].fill(true);
             let mut noisy = vec![true; b - a];
-            if let Some(an) = &cache[&id] {
-                for q in &an.silences {
-                    if let Some(r) = captions::source_to_timeline(c, q.start, q.end) {
-                        let (x, y) = (s.frame(r.start) as usize, (s.frame(r.end) as usize).min(b));
-                        noisy[x.max(a) - a..y.max(a) - a].fill(false);
-                    }
+            for q in &cache[&id] {
+                if let Some(r) = captions::source_to_timeline(c, q.start, q.end) {
+                    let (x, y) = (s.frame(r.start) as usize, (s.frame(r.end) as usize).min(b));
+                    noisy[x.max(a) - a..y.max(a) - a].fill(false);
                 }
             }
             for (k, v) in noisy.into_iter().enumerate() {
@@ -1171,9 +1333,9 @@ impl Ctx {
                     let (x, y) = (s.seconds(a as i64), s.seconds(f as i64));
                     if y - x >= i.min_seconds {
                         // No padding at the very start and end: there is nothing to breathe for.
-                        let start = if a == 0 { x } else { x + i.padding };
-                        let end = if f == n { y } else { y - i.padding };
-                        if end - start > 0.05 {
+                        let start = if a == 0 { x } else { x + after };
+                        let end = if f == n { y } else { y - before };
+                        if end - start >= WORTHWHILE - 1e-6 {
                             ranges.push(TimeRange { start, end });
                         }
                     }
@@ -1546,6 +1708,134 @@ impl Ctx {
         self.apply("Ingezoomd op afwisselende clips", c).await
     }
 
+    async fn effects(&self, list: Vec<EffectIn>) -> Out {
+        if list.is_empty() || list.len() > 200 {
+            return Err(bad("geef 1 tot 200 effecten op"));
+        }
+        let tl = self.timeline().await?;
+        let mut c = vec![];
+        for e in &list {
+            let command = |clip_ids, start, end| Command::ApplyEffect {
+                effect: e.effect,
+                strength: e.strength,
+                clip_ids,
+                start,
+                end,
+            };
+            let Some(id) = &e.media_id else {
+                c.push(command(None, e.start, e.end));
+                continue;
+            };
+            let id = self.medium(id).await?.uuid();
+            for (t, clip) in tl.clips() {
+                if t.kind != TrackKind::Video || t.locked || clip.media_id() != Some(id) {
+                    continue;
+                }
+                let range = (e.start.unwrap_or(0.0), e.end.unwrap_or(f64::MAX));
+                if e.start.is_none() && e.end.is_none() {
+                    c.push(command(Some(vec![clip.id.clone()]), None, None));
+                } else if let Some(r) = captions::source_to_timeline(clip, range.0, range.1) {
+                    c.push(command(Some(vec![clip.id.clone()]), Some(r.start), Some(r.end)));
+                }
+            }
+        }
+        if c.is_empty() {
+            return Err(bad("deze momenten zitten niet in de montage"));
+        }
+        let label = if list.len() == 1 {
+            "Effect toegevoegd".into()
+        } else {
+            format!("{} effecten toegevoegd", list.len())
+        };
+        self.apply(&label, c).await
+    }
+
+    async fn auto_effects(&self, i: AutoEffectsIn) -> Out {
+        use Preset::{Flash, Glitch, Invert, Pixelate, PunchIn, RgbSplit, Shake, ZoomIn};
+        // Seconds between effects, strength, the effects in turn, and one transition per so many cuts.
+        type Style = (f64, f64, &'static [(Preset, f64)], &'static [TransitionKind], usize);
+        let (gap, strength, turns, transitions, every): Style = match i.style.as_str() {
+            "subtle" => (12.0, 0.3, &[(PunchIn, 2.0), (ZoomIn, 3.0)], &[TransitionKind::Crossfade], 3),
+            "dynamic" => (
+                5.0,
+                0.55,
+                &[(PunchIn, 1.4), (Flash, 0.4), (Shake, 0.6), (PunchIn, 1.2), (RgbSplit, 0.5)],
+                &[TransitionKind::Whip, TransitionKind::Flash, TransitionKind::Zoom],
+                3,
+            ),
+            "wild" => (
+                2.5,
+                0.9,
+                &[
+                    (Glitch, 0.5),
+                    (Shake, 0.7),
+                    (PunchIn, 0.8),
+                    (Flash, 0.4),
+                    (RgbSplit, 0.6),
+                    (Pixelate, 0.3),
+                    (Invert, 0.2),
+                ],
+                &[TransitionKind::Glitch, TransitionKind::Spin, TransitionKind::Whip, TransitionKind::Flash],
+                1,
+            ),
+            _ => return Err(bad("de stijl moet subtle, dynamic of wild zijn")),
+        };
+        let tl = self.timeline().await?;
+        let total = tl.duration();
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        // Loud moments first, then cuts, never too close together.
+        let mut moments: Vec<(f64, f64)> = vec![];
+        for clip in captions::voice_clips(&tl, &catalog) {
+            let id = clip.media_id().unwrap_or_default().to_string();
+            let Some(a) = self.analysis::<AudioAnalysis>(&id, "audio").await? else { continue };
+            for p in &a.peaks {
+                if let Some(r) = captions::source_to_timeline(clip, p.time, p.time + 0.1) {
+                    moments.push((100.0 + p.above_db, r.start));
+                }
+            }
+        }
+        let track = Self::main_track(&tl)?;
+        moments.extend(track.clips.iter().skip(1).map(|c| (50.0, c.start)));
+        // Without either, spread them evenly.
+        moments
+            .extend((1..).map(|n| n as f64 * gap * 1.3).take_while(|t| *t < total - 1.0).map(|t| (0.0, t)));
+        moments.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+        let mut chosen: Vec<f64> = vec![];
+        for (_, t) in moments {
+            if chosen.len() < 200 && t < total - 0.3 && chosen.iter().all(|c| (c - t).abs() >= gap) {
+                chosen.push(t);
+            }
+        }
+        chosen.sort_by(f64::total_cmp);
+        let mut c: Vec<Command> = chosen
+            .iter()
+            .zip(turns.iter().cycle())
+            .map(|(t, (effect, seconds))| Command::ApplyEffect {
+                effect: *effect,
+                strength: Some(strength),
+                clip_ids: None,
+                start: Some(*t),
+                end: Some((t + seconds).min(total)),
+            })
+            .collect();
+        let cuts = track.clips.windows(2).filter(|w| (w[0].end() - w[1].start).abs() < 0.02).map(|w| &w[1]);
+        for (n, clip) in cuts.enumerate().filter(|(n, _)| n % every == 0) {
+            let kind = transitions[n / every % transitions.len()];
+            let duration = 0.35f64.min(clip.duration / 2.0);
+            if duration > 0.1 && clip.transition_in.is_none() {
+                c.push(Command::SetTransition {
+                    clip_id: clip.id.clone(),
+                    transition: Some(Transition { kind, duration }),
+                });
+            }
+        }
+        if c.is_empty() {
+            return Err(bad("de video is te kort voor automatische effecten"));
+        }
+        let label = format!("{} effecten geplaatst", c.len());
+        self.apply(&label, c).await
+    }
+
     async fn short(&self, i: ShortIn) -> Out {
         if self.draft.is_some() {
             return Err(bad("losse video's kunnen alleen met een plan of op de autopilot worden gemaakt"));
@@ -1559,7 +1849,7 @@ impl Ctx {
         );
         let catalog = projects::catalog(self.app(), &self.project).await?;
         let track = tl.tracks[0].id.clone();
-        tl = apply_all(&tl, &self.segments(&tl, &track, &i.segments, &None, 0.0).await?, &catalog)?;
+        tl = apply_all(&tl, &self.segments(&tl, &track, &i.segments, &None, 0.0, false).await?, &catalog)?;
         if i.follow_faces {
             self.detect_faces(&tl).await?;
         }
@@ -1633,7 +1923,21 @@ impl Ctx {
         let moment = i.moment_seconds.min(i.target_seconds);
         let count = (i.target_seconds / moment).round().max(1.0) as usize;
         let mut best = self.all_best(count, moment).await?;
-        let order: Vec<String> = self.media().await?.into_iter().map(|m| m.id).collect();
+        let media: Vec<Media> =
+            self.media().await?.into_iter().filter(|m| m.probe.info.kind == MediaKind::Video).collect();
+        // Close with a real ending instead of whatever happened to come last.
+        if let Some(m) = media.last().filter(|_| count >= 3) {
+            let words = media::words(self.app(), &m.id).await?;
+            let own: Vec<_> = best.iter().filter(|b| b.0 == m.id).map(|b| b.1.clone()).collect();
+            if let Some(e) = highlights::endings(m.probe.info.duration, &own, &words).into_iter().next() {
+                best.retain(|b| {
+                    b.0 != m.id || b.1.end <= e.start || (b.1.start < e.start && b.1.end <= e.end)
+                });
+                best.truncate(count - 1);
+                best.push((m.id.clone(), e));
+            }
+        }
+        let order: Vec<String> = media.into_iter().map(|m| m.id).collect();
         best.sort_by(|a, b| {
             let p = |x: &str| order.iter().position(|o| o == x);
             p(&a.0).cmp(&p(&b.0)).then(a.1.start.total_cmp(&b.1.start))
@@ -1646,10 +1950,32 @@ impl Ctx {
                 _ => segments.push(Segment { media_id, start: h.start, end: h.end }),
             }
         }
-        self.montage(MontageIn { segments, transition: None, replace: true }).await
+        self.montage(MontageIn { segments, transition: None, replace: true, exact: false }).await
     }
 
     // --- checking ------------------------------------------------------------------------------
+
+    /// How the video ends: with which words, and whether that is halfway a sentence.
+    async fn closing(&self, tl: &Timeline) -> Result<Option<String>> {
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let voices = captions::voice_clips(tl, &catalog);
+        let Some(clip) = voices.into_iter().max_by(|a, b| a.end().total_cmp(&b.end())) else {
+            return Ok(None);
+        };
+        let id = clip.media_id().unwrap_or_default().to_string();
+        let words = media::words(self.app(), &id).await?;
+        let (from, to) = clip.source_range().unwrap_or_default();
+        let Some(last) = speech::last_word(&words, from, to) else { return Ok(None) };
+        let cut_off = !speech::ends_sentence(&words, last);
+        let warning = if cut_off { "LET OP: de video stopt midden in een zin" } else { "Laatste woorden" };
+        let first = last.saturating_sub(11);
+        let text = words[first..=last].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+        Ok(Some(if self.text_allowed {
+            format!("{warning}: \"{text}\" (opname tot {} s).", t(to))
+        } else {
+            format!("{warning} (opname tot {} s).", t(to))
+        }))
+    }
 
     async fn check(&self, i: CheckIn) -> Out {
         let tl = self.timeline().await?;
@@ -1661,10 +1987,11 @@ impl Ctx {
         let mut out = vec![format!("Lengte {} s.", t(total))];
         if let Some(want) = i.target_seconds.filter(|w| *w > 0.0) {
             let off = (total - want) / want * 100.0;
-            if off.abs() > 10.0 {
+            if off.abs() > 25.0 {
                 out.push(format!("LET OP: de lengte wijkt {off:.0}% af van de gewenste {} s.", t(want)));
             }
         }
+        out.extend(self.closing(&tl).await?);
         // Moments where nothing is visible on any video track.
         let mut spans: Vec<(f64, f64)> = tl
             .clips()

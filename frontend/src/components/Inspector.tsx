@@ -84,7 +84,14 @@ function ColorField({ label, value, optional, onSave }: { label: string; value: 
 
 const patchAll = (clips: Clip[], patch: object) => edit([{ type: "update_clips", clip_ids: clips.map((c) => c.id), patch }]);
 
-const GROUP: Record<string, string> = { x: "transform", y: "transform", scale: "transform", rotation: "transform", opacity: "transform", blur: "effects", volume_db: "audio", pan: "audio" };
+const FX: [string, string][] = [
+  ["glitch", "Glitch"], ["shake", "Schudden"], ["rgb_split", "RGB-split"], ["flash", "Wit"], ["pixelate", "Pixels"], ["grain", "Korrel"], ["sharpen", "Scherper"],
+  ["scanlines", "Beeldlijnen"], ["sepia", "Sepia"], ["posterize", "Poster"], ["invert", "Omkeren"], ["mirror", "Spiegel"], ["vignette", "Vignet"],
+];
+const GROUP: Record<string, string> = {
+  ...{ x: "transform", y: "transform", scale: "transform", rotation: "transform", opacity: "transform", blur: "effects", volume_db: "audio", pan: "audio" },
+  ...Object.fromEntries(FX.map(([k]) => [k, "effects"])),
+};
 
 /** A property that can be animated. With keyframes, a change sets one at the playhead. */
 function Animated({ clips, name, label, min, max, step, neutral }: { clips: Clip[]; name: string; label: string; min: number; max: number; step: number; neutral: number }) {
@@ -150,7 +157,14 @@ export const TRANSITIONS: Record<TransitionKind, string> = {
   wipe_right: "Veeg naar rechts",
   slide_left: "Schuif naar links",
   slide_right: "Schuif naar rechts",
+  slide_up: "Schuif omhoog",
+  slide_down: "Schuif omlaag",
   zoom: "Zoom",
+  flash: "Flits",
+  blur: "Vervagen",
+  spin: "Draaien",
+  glitch: "Glitch",
+  whip: "Zwiep",
 };
 
 function ClipInspector({ clips, track }: { clips: Clip[]; track: Track }) {
@@ -216,7 +230,10 @@ function ClipInspector({ clips, track }: { clips: Clip[]; track: Track }) {
               <option value="none">Geen</option>
               <option value="fade">Infaden</option>
               <option value="pop">Pop</option>
+              <option value="bounce">Stuiteren</option>
+              <option value="zoom">Van groot naar klein</option>
               <option value="slide_up">Omhoog schuiven</option>
+              <option value="slide_left">Van rechts schuiven</option>
             </select>
           </Row>
           <div className="flex gap-4 text-xs">
@@ -287,9 +304,42 @@ function ClipInspector({ clips, track }: { clips: Clip[]; track: Track }) {
         </Section>
       )}
       {visual && (
-        <Section title="Effecten en overgang">
+        <Section title="Effecten">
+          {!text && c.type === "media" && (
+            <label className="flex items-center gap-1.5 text-xs">
+              <input type="checkbox" checked={clip.effects.blur_background} onChange={(e) => set({ effects: { blur_background: e.target.checked } })} /> Lege randen vullen met wazig beeld
+            </label>
+          )}
           <Animated clips={clips} name="blur" label="Vervaging" min={0} max={60} step={0.5} neutral={0} />
-          {!text && <Slider label="Vignet" value={clip.effects.vignette} min={0} max={1} step={0.01} neutral={0} onSave={(v) => set({ effects: { vignette: v } })} />}
+          {FX.map(([k, l]) => (
+            <Animated key={k} clips={clips} name={k} label={l} min={0} max={1} step={0.01} neutral={0} />
+          ))}
+          {!text && (
+            <>
+              <label className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={!!clip.effects.chroma_key}
+                  onChange={(e) => set({ effects: { chroma_key: e.target.checked ? { color: "#00b140", tolerance: 0.35, softness: 0.2 } : null } })}
+                />
+                Kleur doorzichtig maken (greenscreen)
+              </label>
+              {clip.effects.chroma_key && (
+                <>
+                  <ColorField label="Kleur" value={clip.effects.chroma_key.color} onSave={(color) => set({ effects: { chroma_key: { color } } })} />
+                  <Slider label="Bereik" value={clip.effects.chroma_key.tolerance} min={0} max={1} step={0.01} onSave={(tolerance) => set({ effects: { chroma_key: { tolerance } } })} />
+                  <Slider label="Zachtheid" value={clip.effects.chroma_key.softness} min={0} max={1} step={0.01} onSave={(softness) => set({ effects: { chroma_key: { softness } } })} />
+                </>
+              )}
+            </>
+          )}
+          <button className="btn w-full" onClick={() => void edit([{ type: "apply_effect", effect: "none", clip_ids: clips.map((x) => x.id) }])}>
+            <RotateCcw size={14} /> Alle effecten weghalen
+          </button>
+        </Section>
+      )}
+      {visual && (
+        <Section title="Fades en overgang">
           <Slider label="Infaden" unit="s" value={clip.effects.fade_in} min={0} max={Math.min(5, clip.duration)} step={0.05} neutral={0} onSave={(v) => set({ effects: { fade_in: v } })} />
           <Slider label="Uitfaden" unit="s" value={clip.effects.fade_out} min={0} max={Math.min(5, clip.duration)} step={0.05} neutral={0} onSave={(v) => set({ effects: { fade_out: v } })} />
           <Row label="Overgang in">

@@ -253,6 +253,7 @@ fn describe(c: &[Command]) -> String {
         Command::SetSpeed { .. } => "Snelheid aangepast",
         Command::UpdateClips { .. } => "Clip aangepast",
         Command::SetKeyframes { .. } => "Keyframes aangepast",
+        Command::ApplyEffect { .. } => "Effect toegepast",
         Command::SetTransition { .. } => "Overgang aangepast",
         Command::DetachAudio { .. } => "Geluid gesplitst",
         Command::SetLink { linked: true, .. } => "Clips gekoppeld",

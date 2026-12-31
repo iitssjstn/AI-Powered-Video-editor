@@ -27,6 +27,13 @@ fn preview_fixtures_are_current() {
         Some(TransitionKind::SlideLeft),
         Some(TransitionKind::SlideRight),
         Some(TransitionKind::Zoom),
+        Some(TransitionKind::SlideUp),
+        Some(TransitionKind::SlideDown),
+        Some(TransitionKind::Flash),
+        Some(TransitionKind::Blur),
+        Some(TransitionKind::Spin),
+        Some(TransitionKind::Glitch),
+        Some(TransitionKind::Whip),
     ];
     let easings = [Easing::Linear, Easing::Hold, Easing::EaseIn, Easing::EaseOut, Easing::EaseInOut];
     for (i, kind) in kinds.into_iter().enumerate() {
@@ -49,6 +56,11 @@ fn preview_fixtures_are_current() {
             vignette: 0.1 * f,
             fade_in: if i == 0 { 0.5 } else { 0.0 },
             fade_out: if i == 7 { 0.6 } else { 0.0 },
+            shake: if i % 4 == 3 { 0.7 } else { 0.0 },
+            sepia: 0.05 * f,
+            grain: 0.03 * f,
+            blur_background: i % 3 == 1,
+            ..Default::default()
         };
         c.audio.fade_in = 0.1 * f;
         c.audio.fade_out = 0.2;
@@ -57,6 +69,7 @@ fn preview_fixtures_are_current() {
             ("scale".into(), vec![key(0.2, 1.0), key(1.1, 1.5), key(1.8, 0.8)]),
             ("volume_db".into(), vec![key(0.0, -20.0), key(1.0, 0.0)]),
             ("x".into(), vec![key(0.5, -0.2)]),
+            ("glitch".into(), vec![key(0.3, 0.0), key(0.9, 1.0), key(1.5, 0.2)]),
         ]);
         tl.tracks[0].clips.push(c.clone());
         c.id = format!("s{i}");
@@ -64,10 +77,17 @@ fn preview_fixtures_are_current() {
     }
     let mut text = Track::new(TrackKind::Subtitle, "t");
     text.id = "t".into();
-    for (i, animation) in
-        [TextAnimation::None, TextAnimation::Fade, TextAnimation::Pop, TextAnimation::SlideUp]
-            .into_iter()
-            .enumerate()
+    for (i, animation) in [
+        TextAnimation::None,
+        TextAnimation::Fade,
+        TextAnimation::Pop,
+        TextAnimation::SlideUp,
+        TextAnimation::SlideLeft,
+        TextAnimation::Bounce,
+        TextAnimation::Zoom,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let words = (0..3)
             .map(|w| Word { text: format!("w{w}"), start: 0.2 + 0.4 * w as f64, end: 0.5 + 0.4 * w as f64 })
@@ -84,10 +104,10 @@ fn preview_fixtures_are_current() {
     }
     tl.tracks.push(text);
 
-    let samples: Vec<_> = (0..165)
+    let samples: Vec<_> = (0..305)
         .map(|n| {
             let t = n as f64 / 10.0;
-            let gains: Vec<f64> = (0..8).map(|i| clip_gain(&tl, &tl.tracks[1], i, t)).collect();
+            let gains: Vec<f64> = (0..15).map(|i| clip_gain(&tl, &tl.tracks[1], i, t)).collect();
             json!({"t": t, "layers": layers(&tl, &media, t), "gains": gains})
         })
         .collect();

@@ -1,4 +1,4 @@
-use crate::{invalid, model::*, validate::validate, EditError};
+use crate::{effects, effects::Preset, invalid, model::*, validate::validate, EditError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -132,6 +132,16 @@ pub enum Command {
         clip_id: String,
         property: String,
         keyframes: Vec<Keyframe>,
+    },
+    /// Apply a ready-made look, effect or movement. `strength` is 0-1, default 0.5. Give
+    /// `clip_ids`, or leave them out for all pictures. With `start` and `end` (timeline seconds)
+    /// it only lasts that long, for example half a second of glitch.
+    ApplyEffect {
+        effect: Preset,
+        strength: Option<f64>,
+        clip_ids: Option<Vec<String>>,
+        start: Option<f64>,
+        end: Option<f64>,
     },
     /// Set or (with null) remove the transition at the start of a clip.
     SetTransition {
@@ -846,6 +856,33 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 } else {
                     map.insert(property.clone(), keyframes.clone());
                 }
+            }
+        }
+        Command::ApplyEffect { effect, strength, clip_ids, start, end } => {
+            for id in clip_ids.iter().flatten() {
+                locate(tl, id)?;
+            }
+            let whole = start.is_none() && end.is_none();
+            let (from, to) = (settings.snap(start.unwrap_or(0.0)), settings.snap(end.unwrap_or(1e6)));
+            let mut done = 0;
+            for track in tl.tracks.iter_mut().filter(|t| t.kind != TrackKind::Audio && !t.locked) {
+                for clip in &mut track.clips {
+                    let chosen = match &clip_ids {
+                        Some(ids) => ids.contains(&clip.id),
+                        None => clip.media_id().is_some(),
+                    };
+                    if !chosen || clip.end() <= from + half_frame || clip.start >= to - half_frame {
+                        continue;
+                    }
+                    let range = (!whole).then_some((from - clip.start, to - clip.start));
+                    // Covering the whole clip is the same as no range.
+                    let range = range.filter(|r| r.0 > half_frame || r.1 < clip.duration - half_frame);
+                    effects::apply(clip, effect, strength.unwrap_or(0.5), range);
+                    done += 1;
+                }
+            }
+            if done == 0 {
+                return invalid("hier ligt geen beeld om een effect op te zetten");
             }
         }
         Command::SetTransition { clip_id, transition } => {

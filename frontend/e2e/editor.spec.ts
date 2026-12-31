@@ -54,7 +54,7 @@ test("from an empty installation to an exported video", async ({ page }) => {
   await page.mouse.up();
   await expect.poll(duration).toBeCloseTo(3, 1);
 
-  await page.getByRole("tab", { name: "Tekst en vlakken" }).click();
+  await page.getByRole("tab", { name: "Tekst", exact: true }).click();
   await page.getByRole("button", { name: "Titel", exact: true }).click();
   await expect(all).toHaveCount(3);
   await all.filter({ hasText: "Titel" }).click();
@@ -114,6 +114,46 @@ test("automatic edits can be watched, skipped and switched off", async ({ page }
   // Undo gives the previous version back at once.
   await page.getByTitle(/Ongedaan maken/).click();
   await expect.poll(duration).toBeCloseTo(4, 1);
+});
+
+test("effects can be added, seen and taken off", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  await login(page);
+  const p = await json(page.request, "POST", "/projects", { name: "Effecten", width: 480, height: 270 });
+  const media = await importMedia(page.request, p.id);
+  await json(page.request, "PATCH", `/projects/${p.id}/timeline`, { commands: [{ type: "add_media", track_id: p.timeline.tracks[0].id, media_id: media }] });
+  await page.goto(`/#${p.id}`);
+  await expect(page.locator("[data-clip]")).toHaveCount(2);
+  await page.evaluate(() => (window as any).cutlinePlayer.seek(1));
+  const grey = () =>
+    page.evaluate(async () => {
+      const q = (window as any).cutlinePlayer;
+      await q.settled();
+      const c = document.querySelector<HTMLCanvasElement>("[data-testid=preview]")!;
+      const g = new OffscreenCanvas(c.width, c.height).getContext("2d")!;
+      g.drawImage(c, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let most = 0;
+      for (let i = 0; i < d.length; i += 4) most = Math.max(most, Math.abs(d[i] - d[i + 2]));
+      return most < 6;
+    });
+  expect(await grey()).toBe(false);
+  await page.getByRole("tab", { name: "Effecten" }).click();
+  await page.getByRole("button", { name: "Zwart-wit" }).click();
+  await expect.poll(grey).toBe(true);
+  await page.getByRole("button", { name: "Alle effecten weghalen" }).first().click();
+  await expect.poll(grey).toBe(false);
+
+  // Only half a second, from the playhead.
+  await page.getByLabel("Duur").selectOption("0.5");
+  await page.getByRole("button", { name: "Glitch" }).first().click();
+  const glitch = async () => (await json(page.request, "GET", `/projects/${p.id}`)).timeline.tracks[0].clips[0].keyframes?.glitch?.map((k: { time: number }) => Math.round(k.time * 10) / 10);
+  await expect.poll(glitch).toEqual([0, 1, 1, 1.5]);
+  await page.getByTitle(/Ongedaan maken/).click();
+  await expect.poll(glitch).toBeUndefined();
+  expect(problems).toEqual([]);
 });
 
 test("settings, quick actions and history work from the interface", async ({ page }) => {

@@ -155,7 +155,29 @@ fn check_clip(c: &Clip, track: &Track, s: &Settings, media: &Catalog) -> Result<
         range("de kleurcorrectie", v, -1.0, 1.0)?;
     }
     prop_range("blur", c.effects.blur)?;
-    range("het vignet", c.effects.vignette, 0.0, 1.0)?;
+    let e = &c.effects;
+    for (name, v) in [
+        ("vignette", e.vignette),
+        ("flash", e.flash),
+        ("glitch", e.glitch),
+        ("shake", e.shake),
+        ("rgb_split", e.rgb_split),
+        ("pixelate", e.pixelate),
+        ("grain", e.grain),
+        ("sharpen", e.sharpen),
+        ("scanlines", e.scanlines),
+        ("sepia", e.sepia),
+        ("invert", e.invert),
+        ("posterize", e.posterize),
+        ("mirror", e.mirror),
+    ] {
+        prop_range(name, v)?;
+    }
+    if let Some(k) = &e.chroma_key {
+        color("de green-screenkleur", &k.color, false)?;
+        range("tolerance", k.tolerance, 0.0, 1.0)?;
+        range("softness", k.softness, 0.0, 1.0)?;
+    }
     prop_range("volume_db", c.audio.volume_db)?;
     prop_range("pan", c.audio.pan)?;
     range("de ruisonderdrukking", c.audio.processing.denoise, 0.0, 1.0)?;
