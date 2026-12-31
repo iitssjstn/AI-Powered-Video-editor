@@ -311,8 +311,10 @@ export class Player {
         wanted.add(clip.id);
         const speed = speedOf(clip);
         const active = t >= clip.start - 1e-6;
-        // Half a frame in, so rounding never shows the neighbouring frame.
-        const target = Math.min(clip.content.source_in + (Math.max(t, clip.start) - clip.start + (this.playing && active ? 0 : half)) * speed, info.duration - 0.001);
+        // Just under half a frame in: the export picks the source frame nearest to the output
+        // frame, and the earlier one when two are equally near.
+        const offset = this.playing && active ? 0 : half * speed - 0.001;
+        const target = Math.min(clip.content.source_in + (Math.max(t, clip.start) - clip.start) * speed + offset, info.duration - 0.001);
         for (const e of new Set([v.video, v.sound])) {
           if (e.readyState < 1) continue;
           const rate = Math.min(16, Math.max(0.0625, speed * this.rate));

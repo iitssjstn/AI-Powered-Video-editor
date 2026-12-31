@@ -88,7 +88,7 @@ pub fn filmstrip(
     let mut c = tools.command();
     c.args(tools.thread_args()).args(["-skip_frame", "nokey"]).args(safe_input()).arg("-i").arg(file);
     let vf = format!(
-        "fps=1/{interval}:start_time=0:round=down,scale={tw}:{th},tile={columns}x{}",
+        "fps=1/{interval}:start_time=0:round=down,tpad=stop_mode=clone:stop=2,scale={tw}:{th},tile={columns}x{}",
         count.div_ceil(columns)
     );
     c.args(["-an", "-vf", &vf, "-frames:v", "1", "-q:v", "5", "-f", "mjpeg"]).arg(out);

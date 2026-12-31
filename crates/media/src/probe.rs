@@ -137,7 +137,10 @@ impl Probe {
                  zscale=t=bt709:m=gbr:r=pc,scale={w}:{h}:flags=bicubic"
             );
         }
-        format!("scale={w}:{h}:flags=bicubic:in_color_matrix={}", self.color_matrix)
+        format!(
+            "scale={w}:{h}:flags=bicubic+accurate_rnd+full_chroma_int:in_color_matrix={}",
+            self.color_matrix
+        )
     }
 
     /// Filter that yields 48 kHz stereo; mono keeps its level in both channels.
