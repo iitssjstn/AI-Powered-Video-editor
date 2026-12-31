@@ -230,12 +230,13 @@ async fn store(app: &App, user: &str, r: &Row, t: &Timeline, label: &str, actor:
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    changed(app, user, &r.id, rev, actor);
+    changed(app, user, &r.id, rev, actor, label);
     load(app, user, &r.id).await
 }
 
-fn changed(app: &App, user: &str, id: &str, revision: i64, actor: Actor) {
-    app.emit(user, "project.updated", json!({"project_id": id, "revision": revision, "actor": actor}));
+fn changed(app: &App, user: &str, id: &str, revision: i64, actor: Actor, label: &str) {
+    let data = json!({"project_id": id, "revision": revision, "actor": actor, "label": label});
+    app.emit(user, "project.updated", data);
 }
 
 fn describe(c: &[Command]) -> String {
@@ -252,8 +253,11 @@ fn describe(c: &[Command]) -> String {
         Command::SetSpeed { .. } => "Snelheid aangepast",
         Command::UpdateClips { .. } => "Clip aangepast",
         Command::SetKeyframes { .. } => "Keyframes aangepast",
+        Command::ApplyEffect { .. } => "Effect toegepast",
         Command::SetTransition { .. } => "Overgang aangepast",
-        Command::DetachAudio { .. } => "Audio losgekoppeld",
+        Command::DetachAudio { .. } => "Geluid gesplitst",
+        Command::SetLink { linked: true, .. } => "Clips gekoppeld",
+        Command::SetLink { .. } => "Clips ontkoppeld",
         Command::DeleteRanges { .. } => "Bereik verwijderd",
         Command::SetSettings { .. } => "Projectinstellingen",
         Command::AddCaptions { .. } => "Ondertiteling toegevoegd",
@@ -287,7 +291,7 @@ async fn step(app: &App, user: &str, id: &str, redo: bool) -> Result<Project> {
         .bind(id)
         .execute(&app.db)
         .await?;
-    changed(app, user, id, target, Actor::User);
+    changed(app, user, id, target, Actor::User, "");
     load(app, user, id).await
 }
 
@@ -408,6 +412,15 @@ async fn revisions(State(app): State<App>, a: Auth, Path(id): Path<String>) -> R
             .fetch_all(&app.db)
             .await?,
     ))
+}
+
+async fn revision_timeline(
+    State(app): State<App>,
+    a: Auth,
+    Path((id, rev)): Path<(String, i64)>,
+) -> Result<Json<Timeline>> {
+    check_owner(&app, &a.user_id, &id).await?;
+    Ok(Json(revision(&app, &id, rev).await?.0))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -578,6 +591,15 @@ pub fn routes(api: Api) -> Api {
             "Huidige versie een naam geven",
             &[],
             post(name_version),
+        )
+        .add::<Empty, Timeline>(
+            "get",
+            "/projects/{id}/revisions/{revision}/timeline",
+            Read,
+            tl,
+            "Tijdlijn van een eerdere versie",
+            &[],
+            get(revision_timeline),
         )
         .add::<Empty, Project>(
             "post",

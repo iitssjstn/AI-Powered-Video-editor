@@ -203,6 +203,96 @@ fn snap(
     }
 }
 
+/// What people say when a video, conversation or game is over, in English and Dutch.
+const CLOSING: [&str; 40] = [
+    "thanks for watching",
+    "thank you for watching",
+    "see you next",
+    "see you in the next",
+    "see you later",
+    "see you guys",
+    "until next time",
+    "that's it for",
+    "thats it for",
+    "that was it",
+    "that's all for",
+    "goodbye",
+    "good bye",
+    "bye bye",
+    "take care",
+    "good game",
+    "we won",
+    "we lost",
+    "game over",
+    "victory",
+    "bedankt voor het kijken",
+    "bedankt voor het luisteren",
+    "tot de volgende",
+    "tot volgende",
+    "tot ziens",
+    "tot later",
+    "tot snel",
+    "dat was het",
+    "dat was 'm",
+    "dat was hem",
+    "dit was het",
+    "dit was de video",
+    "doei",
+    "later mannen",
+    "fijne avond",
+    "fijne dag",
+    "we hebben gewonnen",
+    "we hebben verloren",
+    "laat een like",
+    "vergeet niet te abonneren",
+];
+
+/// Places where a video can end naturally, best first: a goodbye, a conclusion or the last strong
+/// moment. `moments` are the highlights of the same source.
+pub fn endings(duration: f64, moments: &[Highlight], words: &[Word]) -> Vec<Highlight> {
+    let mut sentences: Vec<Highlight> = vec![];
+    let mut from = 0;
+    for i in 0..words.len() {
+        if !crate::speech::ends_sentence(words, i) {
+            continue;
+        }
+        let transcript = words[from..=i].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+        sentences.push(Highlight {
+            start: words[from].start,
+            end: words[i].end,
+            score: 0.0,
+            reasons: vec![],
+            transcript,
+        });
+        from = i + 1;
+    }
+    let late = |t: f64| (t / duration.max(1.0)).clamp(0.0, 1.0);
+    let mut out: Vec<Highlight> = vec![];
+    let closes = |s: &Highlight| {
+        let text = s.transcript.to_lowercase().replace('’', "'");
+        s.end > duration * 0.2 && CLOSING.iter().any(|c| text.contains(c))
+    };
+    for (i, s) in sentences.iter().enumerate().rev().filter(|(_, s)| closes(s)).take(4) {
+        // A little of what comes before it, so the goodbye does not come out of nowhere.
+        let lead = sentences[..i].iter().rfind(|p| s.start - p.start > 4.0 || s.start - p.end > 3.0);
+        let start = lead.filter(|p| s.start - p.start < 15.0).map_or(s.start, |p| p.start);
+        let score = 0.6 + 0.4 * late(s.end);
+        out.push(Highlight { start, score, reasons: vec!["closing words".into()], ..s.clone() });
+    }
+    let mut strong: Vec<&Highlight> =
+        moments.iter().filter(|m| m.start > duration * 0.6 && m.score >= 0.4).collect();
+    strong.sort_by(|a, b| b.start.total_cmp(&a.start));
+    for m in strong.into_iter().take(3) {
+        let reasons = [vec!["late strong moment".to_string()], m.reasons.clone()].concat();
+        out.push(Highlight { score: 0.35 * m.score + 0.35 * late(m.end), reasons, ..m.clone() });
+    }
+    if let Some(s) = sentences.last().filter(|s| !out.iter().any(|o| (o.end - s.end).abs() < 1.0)) {
+        out.push(Highlight { score: 0.4, reasons: vec!["last words of the recording".into()], ..s.clone() });
+    }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out
+}
+
 /// Sentences said more than once: usually retakes, where the last attempt is the keeper.
 pub fn speech_repeats(words: &[Word]) -> Vec<Repeat> {
     let mut sentences: Vec<(Span, Vec<String>)> = vec![];

@@ -1,7 +1,7 @@
 // Realtime playback of a timeline: media elements for decoding, Web Audio for the mix and
 // WebGL for the picture. The audio clock is the master clock.
 import { api } from "../lib/api";
-import type { AudioProcessing, Clip, Timeline } from "../types";
+import type { AudioProcessing, Clip, Timeline, Track } from "../types";
 import { Compositor, type Drawable } from "./compositor";
 import {
   type Catalog,
@@ -23,14 +23,15 @@ const PRELOAD = 2.5;
 const MAX_SIDE = 1280;
 
 interface Voice {
-  video: HTMLVideoElement;
-  /** Separate element when the clip uses cleaned-up sound. */
-  sound: HTMLMediaElement;
-  gain: GainNode;
-  pan: StereoPannerNode;
-  trackPan: StereoPannerNode;
-  url: string;
+  /** Missing for clips on audio tracks: those only need sound. */
+  video: HTMLVideoElement | null;
+  /** Missing when the clip is silent. Its own element unless the picture's sound is used as is. */
+  sound: { element: HTMLMediaElement; gain: GainNode; pan: StereoPannerNode; trackPan: StereoPannerNode } | null;
+  /** Changes when the elements have to be made again. */
+  key: string;
 }
+
+const elements = (v: Voice) => [...new Set([v.video, v.sound?.element])].filter((e) => e != null);
 
 const isActive = (p: AudioProcessing) => p.denoise > 0 || p.voice_enhance || p.normalize;
 
@@ -148,10 +149,7 @@ export class Player {
   pause() {
     if (!this.playing) return;
     this.playing = false;
-    for (const v of this.voices.values()) {
-      v.video.pause();
-      v.sound.pause();
-    }
+    for (const v of this.voices.values()) for (const e of elements(v)) e.pause();
     if (this.tl) this.time = toSeconds(this.tl.settings, toFrame(this.tl.settings, this.time));
     this.dirty = true;
     this.onState(false);
@@ -192,32 +190,38 @@ export class Player {
     throw new Error("het beeld werd niet volledig geladen");
   }
 
-  private voice(clip: Clip, trackId: string): Voice | null {
+  private voice(clip: Clip, track: Track): Voice | null {
     if (clip.content.type !== "media") return null;
     const id = clip.content.media_id;
     const p = clip.audio.processing;
-    const info = this.media.get(id);
-    const processed = isActive(p) && !!info?.has_audio && !clip.audio.muted;
-    const url = processed ? api.processedAudio(id, p) : "";
+    const audible = !!this.media.get(id)?.has_audio && !clip.audio.muted;
+    const url = audible && isActive(p) ? api.processedAudio(id, p) : "";
+    const picture = track.kind !== "audio";
+    const key = `${id}|${picture}|${audible}|${url}|${track.id}`;
     const old = this.voices.get(clip.id);
-    if (old && old.url === url) return old;
+    if (old?.key === key) return old;
     if (old) this.drop(clip.id);
-    const a = this.ensureAudio();
-    const video = document.createElement("video");
-    video.preload = "auto";
-    video.playsInline = true;
-    video.src = api.file(id, "preview");
-    video.addEventListener("seeked", () => (this.dirty = true));
-    video.addEventListener("loadeddata", () => (this.dirty = true));
-    let sound: HTMLMediaElement = video;
-    if (processed) {
-      video.muted = true;
-      sound = new Audio(url);
-      sound.preload = "auto";
+    let video: HTMLVideoElement | null = null;
+    if (picture) {
+      video = document.createElement("video");
+      video.preload = "auto";
+      video.playsInline = true;
+      video.muted = !audible || !!url;
+      video.src = api.file(id, "preview");
+      video.addEventListener("seeked", () => (this.dirty = true));
+      video.addEventListener("loadeddata", () => (this.dirty = true));
     }
-    const v: Voice = { video, sound, url, gain: a.createGain(), pan: a.createStereoPanner(), trackPan: a.createStereoPanner() };
-    v.gain.gain.value = 0;
-    a.createMediaElementSource(sound).connect(v.gain).connect(v.pan).connect(v.trackPan).connect(this.trackNode(trackId).gain);
+    let sound: Voice["sound"] = null;
+    if (audible) {
+      const a = this.ensureAudio();
+      // An audio element does not decode the picture, which saves a lot of work.
+      const element = video && !url ? video : new Audio(url || api.file(id, "preview"));
+      element.preload = "auto";
+      sound = { element, gain: a.createGain(), pan: a.createStereoPanner(), trackPan: a.createStereoPanner() };
+      sound.gain.gain.value = 0;
+      a.createMediaElementSource(element).connect(sound.gain).connect(sound.pan).connect(sound.trackPan).connect(this.trackNode(track.id).gain);
+    }
+    const v = { video, sound, key };
     this.voices.set(clip.id, v);
     return v;
   }
@@ -225,8 +229,8 @@ export class Player {
   private drop(id: string) {
     const v = this.voices.get(id);
     if (!v) return;
-    v.trackPan.disconnect();
-    for (const e of new Set([v.video, v.sound])) {
+    v.sound?.trackPan.disconnect();
+    for (const e of elements(v)) {
       e.pause();
       e.removeAttribute("src");
       e.load();
@@ -306,7 +310,7 @@ export class Player {
         const info = this.media.get(clip.content.media_id);
         if (!info || info.kind === "image") return;
         if ((track.kind === "audio" || track.hidden) && !audible) return;
-        const v = this.voice(clip, track.id);
+        const v = this.voice(clip, track);
         if (!v) return;
         wanted.add(clip.id);
         const speed = speedOf(clip);
@@ -315,7 +319,7 @@ export class Player {
         // frame, and the earlier one when two are equally near.
         const offset = this.playing && active ? 0 : half * speed - 0.001;
         const target = Math.min(clip.content.source_in + (Math.max(t, clip.start) - clip.start) * speed + offset, info.duration - 0.001);
-        for (const e of new Set([v.video, v.sound])) {
+        for (const e of elements(v)) {
           if (e.readyState < 1) continue;
           const rate = Math.min(16, Math.max(0.0625, speed * this.rate));
           if (this.playing && active) {
@@ -325,8 +329,12 @@ export class Player {
               e.playbackRate = rate;
               if (target < info.duration - 0.05) void e.play().catch(() => {});
             } else if (Math.abs(drift) > 0.25 && !e.seeking) e.currentTime = target;
-            // Small differences are corrected by playing slightly faster or slower.
-            else e.playbackRate = Math.abs(drift) > 0.02 ? rate * (1 + Math.max(-0.08, Math.min(0.08, drift))) : rate;
+            // Small differences are corrected by playing slightly faster or slower: a picture can
+            // take more of that than sound, where it would be heard.
+            else {
+              const most = e === v.sound?.element ? 0.04 : 0.2;
+              e.playbackRate = Math.abs(drift) > 0.012 ? rate * (1 + Math.max(-most, Math.min(most, drift * 4))) : rate;
+            }
           } else {
             if (!e.paused) e.pause();
             if (Math.abs(e.currentTime - target) > 0.001 && !e.seeking) {
@@ -335,11 +343,11 @@ export class Player {
             }
           }
         }
+        if (!v.sound) return;
         const g = audible && active ? clipGain(tl, track, i, t) : 0;
-        const now = this.audio!.currentTime;
-        v.gain.gain.setTargetAtTime(this.playing ? g : 0, now, 0.008);
-        v.pan.pan.value = prop(clip, "pan", t - clip.start);
-        v.trackPan.pan.value = track.pan;
+        v.sound.gain.gain.setTargetAtTime(this.playing ? g : 0, this.audio!.currentTime, 0.008);
+        v.sound.pan.pan.value = prop(clip, "pan", t - clip.start);
+        v.sound.trackPan.pan.value = track.pan;
       });
       const node = this.tracks.get(track.id);
       if (node) node.gain.gain.value = dbToGain(track.volume_db);
@@ -358,7 +366,7 @@ export class Player {
       const tf = clip.transform;
       const flip: [boolean, boolean] = [tf.flip_h, tf.flip_v];
       const c = clip.content;
-      if (c.type === "solid") items.push({ layer: l, key: c.color, source: parseColor(c.color), crop: [0, 0, 1, 1], flip });
+      if (c.type === "solid") items.push({ layer: l, key: c.color, source: parseColor(c.color), crop: [0, 0, 1, 1], flip, key_color: clip.effects.chroma_key });
       else if (c.type === "text") {
         const s = this.sprite(clip, l.active_word);
         if (!s) {
@@ -371,11 +379,11 @@ export class Player {
         const crop: Drawable["crop"] = [tf.crop_left, tf.crop_top, 1 - tf.crop_left - tf.crop_right, 1 - tf.crop_top - tf.crop_bottom];
         if (this.media.get(c.media_id)?.kind === "image") {
           const img = this.image(c.media_id);
-          if (img) items.push({ layer: l, key: c.media_id, source: img, crop, flip });
+          if (img) items.push({ layer: l, key: c.media_id, source: img, crop, flip, key_color: clip.effects.chroma_key });
           else complete = false;
         } else {
           const v = this.voices.get(clip.id)?.video;
-          if (v && v.readyState >= 2) items.push({ layer: l, key: null, source: v, crop, flip });
+          if (v && v.readyState >= 2) items.push({ layer: l, key: null, source: v, crop, flip, key_color: clip.effects.chroma_key });
           if (!v || v.readyState < 2 || (!this.playing && v.seeking)) complete = false;
         }
       }

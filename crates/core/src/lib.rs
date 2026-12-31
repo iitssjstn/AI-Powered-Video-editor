@@ -3,6 +3,7 @@
 
 pub mod captions;
 pub mod command;
+pub mod effects;
 pub mod eval;
 pub mod model;
 pub mod validate;

@@ -174,6 +174,7 @@ impl<'a> FrameRenderer<'a> {
             let Some((ti, ci)) = self.tl.find_clip(&layer.clip_id) else { continue };
             let clip = &self.tl.tracks[ti].clips[ci];
             let flip = (clip.transform.flip_h, clip.transform.flip_v);
+            let key = clip.effects.chroma_key.as_ref();
             match &clip.content {
                 Content::Media { media_id, speed, .. } => {
                     let src =
@@ -207,11 +208,11 @@ impl<'a> FrameRenderer<'a> {
                             ))
                         })?
                         .to_vec();
-                    draw(&mut canvas, &Sprite { w, h, data }, layer, flip, ratio);
+                    draw(&mut canvas, &Sprite { w, h, data }, layer, flip, key, ratio);
                 }
                 Content::Solid { color } => {
                     let c = parse_color(color).unwrap_or([0, 0, 0, 255]);
-                    draw(&mut canvas, &Sprite::solid(2, 2, c), layer, flip, ratio);
+                    draw(&mut canvas, &Sprite::solid(2, 2, c), layer, flip, key, ratio);
                 }
                 Content::Text { text: s, style, words } => {
                     let base = clip.transform.scale.clamp(0.1, 6.0);
@@ -224,7 +225,7 @@ impl<'a> FrameRenderer<'a> {
                     let mut l = layer.clone();
                     l.w = sprite.w as f64 * k;
                     l.h = sprite.h as f64 * k;
-                    draw(&mut canvas, sprite, &l, flip, ratio);
+                    draw(&mut canvas, sprite, &l, flip, None, ratio);
                 }
             }
         }

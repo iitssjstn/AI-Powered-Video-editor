@@ -2,7 +2,9 @@ import { Film, FolderOpen, Image as ImageIcon, Music, Plus, ScanSearch, Trash2, 
 import { useRef, useState } from "react";
 import { api, del, get, post } from "../lib/api";
 import { bytes, clock } from "../lib/format";
-import { addMedia, addText, attempt, edit, refreshMedia, toast, upload, useStore } from "../store";
+import { EFFECTS, LOOKS, MOVES } from "../lib/effects";
+import { addMedia, addText, attempt, edit, refreshMedia, selection, toast, upload, useStore } from "../store";
+import { TRANSITIONS } from "./Inspector";
 import type { Media, Task } from "../types";
 
 function Thumb({ m }: { m: Media }) {
@@ -90,10 +92,77 @@ const TEXTS: [string, string, object][] = [
   ["Statement", "STATEMENT", { size: 160, font: "Anton", weight: 400, uppercase: true, animation: "pop" }],
 ];
 
+const LENGTHS: [string, number][] = [["Hele clip", 0], ["½ seconde", 0.5], ["1 seconde", 1], ["2 seconden", 2]];
+
+/** Presets for the selected clips, or for what is under the playhead. */
+function EffectsTab() {
+  const selected = useStore((s) => s.selected);
+  const [strength, setStrength] = useState(0.5);
+  const [length, setLength] = useState(0);
+  const targets = () => {
+    const { time, project } = useStore.getState();
+    const pictures = selection().filter((x) => x.track.kind !== "audio");
+    if (pictures.length) return pictures.map((x) => x.clip);
+    const under = project!.timeline.tracks.filter((t) => t.kind === "video" && !t.locked).flatMap((t) => t.clips.filter((c) => c.start <= time && c.start + c.duration > time));
+    return under.slice(-1);
+  };
+  const apply = (effect: string) => {
+    const clips = targets();
+    if (!clips.length) return toast("Zet de afspeelkop op een clip, of selecteer er een.");
+    const { time } = useStore.getState();
+    void edit([{ type: "apply_effect", effect, strength, clip_ids: clips.map((c) => c.id), ...(length ? { start: time, end: time + length } : {}) }]);
+  };
+  const group = (title: string, items: [string, string][], run: (k: string) => void) => (
+    <div>
+      <h3 className="mb-1.5 text-xs font-semibold">{title}</h3>
+      <div className="grid grid-cols-3 gap-1.5">
+        {items.map(([k, l]) => (
+          <button key={k} className="h-9 truncate rounded-md bg-raised px-1 text-xs hover:brightness-110" onClick={() => run(k)}>
+            {l}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <div className="min-h-0 flex-1 space-y-4 overflow-auto p-2">
+      <div className="space-y-2">
+        <p className="text-xs text-dim">{selected.length ? "Klik om op de selectie toe te passen." : "Klik om toe te passen op de clip onder de afspeelkop."}</p>
+        <label className="flex items-center gap-2 text-xs">
+          <span className="w-12 text-dim">Sterkte</span>
+          <input type="range" className="flex-1" min={0.1} max={1} step={0.05} value={strength} onChange={(e) => setStrength(+e.target.value)} />
+          <span className="w-9 text-right font-mono">{Math.round(strength * 100)}%</span>
+        </label>
+        <label className="flex items-center gap-2 text-xs">
+          <span className="w-12 text-dim">Duur</span>
+          <select className="field h-7" value={length} onChange={(e) => setLength(+e.target.value)}>
+            {LENGTHS.map(([l, v]) => (
+              <option key={v} value={v}>
+                {v ? `${l} vanaf de afspeelkop` : l}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {group("Looks", LOOKS, apply)}
+      {group("Effecten", EFFECTS, apply)}
+      {group("Beweging", MOVES, apply)}
+      {group("Overgang aan het begin van de clip", Object.entries(TRANSITIONS), (kind) => {
+        const clips = targets();
+        if (!clips.length) return toast("Selecteer eerst een clip.");
+        void edit(clips.map((c) => ({ type: "set_transition", clip_id: c.id, transition: { kind, duration: Math.min(0.5, c.duration) } })));
+      })}
+      <button className="btn w-full" onClick={() => apply("none")}>
+        Alle effecten weghalen
+      </button>
+    </div>
+  );
+}
+
 export function MediaPanel() {
   const { media, tasks, uploads, system, project } = useStore();
   const input = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useState<"media" | "text">("media");
+  const [tab, setTab] = useState<"media" | "text" | "effects">("media");
   const [over, setOver] = useState(false);
   const [server, setServer] = useState<string[] | null>(null);
   const pick = async () => {
@@ -126,13 +195,15 @@ export function MediaPanel() {
       }}
     >
       <div className="flex h-10 items-center gap-1 border-b border-line px-2" role="tablist">
-        {(["media", "text"] as const).map((t) => (
+        {([["media", "Media"], ["text", "Tekst"], ["effects", "Effecten"]] as const).map(([t, label]) => (
           <button key={t} role="tab" aria-selected={tab === t} className={`h-7 rounded-md px-2.5 font-medium ${tab === t ? "bg-raised" : "text-dim hover:text-ink"}`} onClick={() => setTab(t)}>
-            {t === "media" ? "Media" : "Tekst en vlakken"}
+            {label}
           </button>
         ))}
       </div>
-      {tab === "text" ? (
+      {tab === "effects" ? (
+        <EffectsTab />
+      ) : tab === "text" ? (
         <div className="grid grid-cols-2 gap-2 p-2">
           {TEXTS.map(([label, text, style]) => (
             <button key={label} className="grid h-16 place-items-center rounded-md bg-raised font-semibold hover:brightness-110" onClick={() => addText(text, style)}>

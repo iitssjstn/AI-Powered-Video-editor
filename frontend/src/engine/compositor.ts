@@ -1,4 +1,5 @@
 // WebGL2 version of crates/media/src/compose.rs.
+import type { ChromaKey } from "../types";
 import type { Layer } from "./eval";
 
 const VERTEX = `#version 300 es
@@ -17,12 +18,74 @@ precision highp float;
 in vec2 uv; out vec4 color;
 uniform sampler2D image; uniform vec4 crop, view; uniform vec2 canvas, flip;
 uniform float opacity, vignette, exposure, brightness, contrast, saturation, temperature, tint, shadows, highlights;
+uniform float flash, glitch, rgb_split, pixelate, grain, sharpen, scanlines, sepia, invert, posterize, mirror, aspect;
+uniform uint tick; uniform vec4 key; uniform vec3 keyRange;
+float hash(uint x, uint y, uint z) {
+  uint n = x * 1597334677u ^ y * 3812015801u ^ z * 2798796415u;
+  n = (n ^ (n >> 15)) * 2246822519u;
+  n ^= n >> 13;
+  return float(n & 0xffffffu) / 16777215.0;
+}
+vec4 tex(vec2 p) {
+  p = clamp(p, 0.0, 1.0);
+  vec4 s = texture(image, crop.xy + mix(p, 1.0 - p, flip) * crop.zw);
+  return vec4(s.a > 0.0 ? s.rgb / s.a : vec3(0), s.a);
+}
+vec2 chroma(vec3 c) {
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return vec2((c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+vec4 look() {
+  vec2 p = uv;
+  if (mirror >= 0.5 && p.x > 0.5) p.x = 1.0 - p.x;
+  if (pixelate > 0.0) {
+    float size = max(pixelate * 0.1, 0.002);
+    vec2 cell = vec2(size, size / aspect);
+    p = (floor(p / cell) + 0.5) * cell;
+  }
+  float split = rgb_split * 0.02;
+  if (glitch > 0.0) {
+    uint band = uint(p.y * 24.0), beat = tick / 2u;
+    if (hash(band, beat, 1u) < glitch * 0.6) p.x += (hash(band, beat, 2u) - 0.5) * glitch * 0.3;
+    split += glitch * 0.012;
+  }
+  vec4 c = tex(p);
+  if (split > 0.0) {
+    c.r = tex(p + vec2(split, 0)).r;
+    c.b = tex(p - vec2(split, 0)).b;
+  }
+  if (sharpen > 0.0) {
+    vec2 d = vec2(aspect, 1.0) / 540.0;
+    vec3 mean = (tex(p - vec2(d.x, 0)).rgb + tex(p + vec2(d.x, 0)).rgb + tex(p - vec2(0, d.y)).rgb + tex(p + vec2(0, d.y)).rgb) / 4.0;
+    c.rgb = clamp(c.rgb + sharpen * 2.0 * (c.rgb - mean), 0.0, 1.0);
+  }
+  if (key.w > 0.0) {
+    c.a *= smoothstep(keyRange.x, keyRange.y, distance(chroma(c.rgb), key.xy));
+    if (keyRange.z < 0.5) c.r = min(c.r, max(c.g, c.b));
+    else if (keyRange.z < 1.5) c.g = min(c.g, max(c.r, c.b));
+    else c.b = min(c.b, max(c.r, c.g));
+  }
+  return c;
+}
+vec3 recolor(vec3 c) {
+  if (sepia > 0.0) {
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(c, min(vec3(l * 1.12 + 0.06, l * 0.92 + 0.03, l * 0.7), 1.0), sepia);
+  }
+  if (posterize > 0.0) {
+    float n = 14.0 - 11.0 * posterize;
+    c = clamp(floor(c * n + 0.5) / n, 0.0, 1.0);
+  }
+  c = mix(c, 1.0 - c, invert);
+  c *= 1.0 - scanlines * 0.4 * (0.5 - 0.5 * cos(uv.y * 180.0 * 6.28318531));
+  if (grain > 0.0) c = clamp(c + grain * 0.4 * (hash(uint(uv.x * 960.0), uint(uv.y * 960.0 * aspect), tick) - 0.5), 0.0, 1.0);
+  return mix(c, vec3(1), flash);
+}
 void main() {
   vec2 at = vec2(gl_FragCoord.x, canvas.y - gl_FragCoord.y) / canvas;
   if (at.x < view.x || at.y < view.y || at.x > view.z || at.y > view.w) discard;
-  vec2 st = mix(uv, 1.0 - uv, flip);
-  vec4 s = texture(image, crop.xy + st * crop.zw);
-  vec3 c = s.a > 0.0 ? s.rgb / s.a : vec3(0);
+  vec4 s = look();
+  vec3 c = s.rgb;
   float gain = pow(2.0, exposure * 1.5);
   c *= gain * vec3(1.0 + 0.25 * temperature, 1.0 - 0.2 * tint, 1.0 - 0.25 * temperature);
   c += brightness * 0.5;
@@ -33,7 +96,7 @@ void main() {
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   float k = clamp((distance(uv, vec2(0.5)) / 0.70710678 - 0.4) / 0.6, 0.0, 1.0);
   c = clamp((l + (c - l) * (1.0 + saturation)) * (1.0 - vignette * k * k * (3.0 - 2.0 * k)), 0.0, 1.0);
-  color = vec4(c, s.a * opacity);
+  color = vec4(recolor(c), s.a * opacity);
 }`;
 
 const BLUR = `#version 300 es
@@ -62,6 +125,17 @@ export interface Drawable {
   source: Source | [number, number, number, number];
   crop: [number, number, number, number];
   flip: [boolean, boolean];
+  key_color?: ChromaKey;
+}
+
+/** Position in the colour plane, thresholds and strongest channel, as in compose.rs. */
+function keying(k: ChromaKey) {
+  const rgb = [1, 3, 5].map((i) => parseInt(k.color.slice(i, i + 2), 16) / 255);
+  const y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  const from = k.tolerance * 0.5;
+  // The last one wins when equal, like max_by in Rust.
+  const channel = rgb.reduce((best, v, i) => (v >= rgb[best] ? i : best), 0);
+  return { at: [(rgb[2] - y) / 1.8556, (rgb[0] - y) / 1.5748] as const, from, to: from + 0.01 + k.softness * 0.3, channel };
 }
 
 export class Compositor {
@@ -226,6 +300,12 @@ export class Compositor {
       gl.uniform1f(this.u(p, "opacity"), l.opacity);
       gl.uniform1f(this.u(p, "vignette"), l.vignette);
       for (const [k, v] of Object.entries(l.color)) gl.uniform1f(this.u(p, k), v);
+      for (const [k, v] of Object.entries(l.fx)) if (k !== "tick") gl.uniform1f(this.u(p, k), v);
+      gl.uniform1ui(this.u(p, "tick"), l.fx.tick);
+      gl.uniform1f(this.u(p, "aspect"), h / w);
+      const key = d.key_color && keying(d.key_color);
+      gl.uniform4f(this.u(p, "key"), key?.at[0] ?? 0, key?.at[1] ?? 0, 0, key ? 1 : 0);
+      gl.uniform3f(this.u(p, "keyRange"), key?.from ?? 0, key?.to ?? 1, key?.channel ?? 0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
   }

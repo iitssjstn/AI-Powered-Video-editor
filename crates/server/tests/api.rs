@@ -515,6 +515,145 @@ async fn autopilot_edits_and_reports_cost() {
 }
 
 #[tokio::test]
+async fn a_whole_edit_takes_two_requests() {
+    let s = Server::new("economical").await;
+    let (id, media) = s.project().await;
+    s.ok("PUT", &format!("/media/{media}/transcript"), transcript()).await;
+    let edit = json!({"segments": [{"media_id": media, "start": 0.0, "end": 7.5}, {"media_id": media, "start": 9.0, "end": 12.0}],
+        "remove_silences": true, "zoom": true, "enhance_audio": true, "width": 360, "height": 640, "captions": "karaoke", "target_seconds": 9});
+    let (url, seen) = model(vec![tool("edit_video", edit), text("Klaar.")]).await;
+    s.use_model(&url).await;
+    let t = s
+        .ok("POST", "/ai/tasks", json!({"project_id": id, "prompt": "Maak een verticale samenvatting"}))
+        .await;
+    let done = s.wait(&t).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    let first = seen[0]["messages"][1]["content"].as_str().unwrap();
+    for known in ["Hallo allemaal", "Scenes (", "silences", "<timeline>"] {
+        assert!(first.contains(known), "'{known}' is in the first message: {first}");
+    }
+    let result =
+        seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(!result.contains("Overgeslagen"), "{result}");
+    let p = s.get(&format!("/projects/{id}")).await;
+    assert!((p["duration"].as_f64().unwrap() - 9.1).abs() < 0.2, "{}", p["duration"]);
+    assert_eq!(p["timeline"]["settings"]["height"], 640);
+    let tracks = p["timeline"]["tracks"].as_array().unwrap();
+    let on = |kind: &str| {
+        tracks
+            .iter()
+            .filter(|t| t["kind"] == kind)
+            .flat_map(|t| t["clips"].as_array().unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    let (video, audio) = (on("video"), on("audio"));
+    assert_eq!((video.len(), audio.len()), (3, 3), "every picture has its own sound clip");
+    assert!(audio
+        .iter()
+        .all(|c| c["audio"]["processing"]["voice_enhance"] == true
+            && video.iter().any(|v| v["link"] == c["link"])));
+    assert!(!on("subtitle").is_empty());
+    // Every step is a version of its own, so the interface can show them one by one.
+    let labels: Vec<String> = s
+        .get(&format!("/projects/{id}/revisions"))
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["actor"] == "ai")
+        .map(|r| r["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels.len(), 6, "{labels:?}");
+}
+
+#[tokio::test]
+async fn effects_follow_the_source_and_can_be_placed_automatically() {
+    let s = Server::new("effects").await;
+    let (id, media) = s.project().await;
+    // After this cut, second 6 of the recording is at second 4 of the video.
+    s.edit(&id, json!([{"type": "delete_ranges", "ranges": [{"start": 1.0, "end": 3.0}]}])).await;
+    let pictures = || async {
+        let p = s.get(&format!("/projects/{id}")).await;
+        p["timeline"]["tracks"][0]["clips"].as_array().unwrap().clone()
+    };
+    let list = json!({"effects": [
+        {"effect": "film"},
+        {"effect": "glitch", "strength": 1.0, "media_id": media, "start": 6.0, "end": 6.5}]});
+    let t = s.tool(&id, "add_effects", list).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let clips = pictures().await;
+    assert!(clips.iter().all(|c| c["effects"]["grain"].as_f64().unwrap() > 0.0), "the look is everywhere");
+    let keys = clips[1]["keyframes"]["glitch"].as_array().unwrap();
+    let on = keys.iter().find(|k| k["value"] == 1.0).unwrap();
+    let at = clips[1]["start"].as_f64().unwrap() + on["time"].as_f64().unwrap();
+    assert!((at - 4.0).abs() < 0.05, "the glitch starts at {at}");
+    assert!(clips[0]["keyframes"]["glitch"].is_null());
+
+    let gone = json!({"effects": [{"effect": "glitch", "media_id": media, "start": 1.5, "end": 2.5}]});
+    assert_eq!(s.tool(&id, "add_effects", gone).await["status"], "failed", "this moment was cut out");
+
+    s.tool(&id, "add_effects", json!({"effects": [{"effect": "none"}]})).await;
+    assert!(pictures()
+        .await
+        .iter()
+        .all(|c| c["effects"]["grain"] == 0.0 && c["keyframes"]["glitch"].is_null()));
+    for style in ["subtle", "dynamic", "wild"] {
+        let t = s.tool(&id, "auto_effects", json!({"style": style})).await;
+        assert_eq!(t["status"], "completed", "{style}: {t}");
+    }
+    let clips = pictures().await;
+    assert!(clips.iter().any(|c| c["keyframes"].as_object().is_some_and(|k| !k.is_empty())));
+    assert!(!clips[1]["transition_in"].is_null(), "the cut got a transition");
+    let frame = s.http.get(format!("{}/projects/{id}/frame?t=4.1&height=180", s.base)).send().await.unwrap();
+    assert!(frame.status().is_success() && frame.bytes().await.unwrap().len() > 1000);
+}
+
+/// Cuts only where something goes, whole words, and an ending that is an ending.
+#[tokio::test]
+async fn parts_follow_the_speech_and_the_video_ends_well() {
+    let s = Server::new("speech_cuts").await;
+    let (id, media) = s.project().await;
+    s.ok("PUT", &format!("/media/{media}/transcript"), transcript()).await;
+    let analyze = json!({"media_ids": [media], "stages": ["visual"]});
+    s.wait(&s.ok("POST", "/media/analyze", analyze).await).await;
+    let ranges = || async {
+        let p = s.get(&format!("/projects/{id}")).await;
+        let clips = p["timeline"]["tracks"][0]["clips"].as_array().unwrap().clone();
+        clips
+            .iter()
+            .map(|c| {
+                let from = c["source_in"].as_f64().or(c["content"]["source_in"].as_f64()).unwrap();
+                (from, from + c["duration"].as_f64().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let part = |start: f64, end: f64| json!({"media_id": media, "start": start, "end": end});
+    // Two parts that follow each other are one; the ending stops halfway its last word.
+    let edit = json!({"segments": [part(0.2, 1.2), part(1.4, 2.9), part(5.2, 6.5)], "ending": part(5.2, 6.5), "target_seconds": 5.5});
+    let t = s.tool(&id, "edit_video", edit).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let r = ranges().await;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r[0].0 < 0.2 && (2.99..3.4).contains(&r[0].1), "{r:?}");
+    assert!((4.8..5.2).contains(&r[1].0) && (7.05..7.4).contains(&r[1].1), "{r:?}");
+    let text = t["result"].to_string();
+    assert!(
+        text.contains("Laatste woorden") && text.contains("monteren!") && !text.contains("wijkt"),
+        "{text}"
+    );
+
+    // Exact times stay possible for programs that know what they want.
+    let exact = json!({"segments": [part(0.5, 1.0), part(1.0, 2.0)], "exact": true});
+    s.tool(&id, "build_montage", exact).await;
+    let r = ranges().await;
+    assert!(r.len() == 2 && (r[0].0 - 0.5).abs() < 0.04 && (r[1].1 - 2.0).abs() < 0.04, "{r:?}");
+    let t = s.tool(&id, "check_result", json!({})).await;
+    assert!(t["result"].to_string().contains("midden in een zin"), "{t}");
+}
+
+#[tokio::test]
 async fn assisted_mode_waits_for_approval() {
     let s = Server::new("assisted").await;
     let (id, _) = s.project().await;
@@ -612,6 +751,49 @@ async fn privacy_settings_are_enforced() {
         let db = std::fs::read(s.running.app.cfg.dir(file)).unwrap();
         assert!(!db.windows(15).any(|w| w == b"sk-secret-value"), "{file}");
     }
+}
+
+/// Someone picked a chat model for speech recognition: not allowed at first, then allowed but
+/// unable to do it. Either way the computer's own speech recognition does the work.
+#[tokio::test]
+async fn speech_recognition_falls_back_to_this_computer() {
+    let dir = scratch("speech");
+    let stub = dir.join("worker.py");
+    let code = r#"
+import json, sys
+a = sys.argv
+r = {"language": "nl", "words": [{"text": "Hallo", "start": 0.2, "end": 0.6}]} if a[1] == "transcribe" else {}
+open(a[a.index("--output") + 1], "w").write(json.dumps(r))
+"#;
+    std::fs::write(&stub, code).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let s = boot(&dir.join("data"), |c| c.worker = vec![python.into(), stub.to_string_lossy().into_owned()])
+        .await;
+    s.ok("POST", "/auth/setup", json!({"email": "a@example.com", "password": "correct horse battery"})).await;
+    let (_, media) = s.project().await;
+    let provider =
+        s.ok("POST", "/providers", json!({"name": "Extern", "kind": "nvidia", "api_key": "nvapi-x"})).await;
+    let mut set = s.get("/settings").await;
+    set["models"] = json!({"transcription": {"provider_id": provider["id"], "model": "chat"}});
+    let run = || async {
+        let request = json!({"media_ids": [media], "stages": ["transcript"], "force": true});
+        let t = s.wait(&s.ok("POST", "/media/analyze", request).await).await;
+        assert_eq!(t["result"][&media]["transcript"], "done", "{t}");
+        assert_eq!(s.get(&format!("/media/{media}/analysis/transcript")).await["words"][0]["text"], "Hallo");
+    };
+    for change in [json!({"audio": false}), json!({"audio": true, "local_only": true})] {
+        for (k, v) in change.as_object().unwrap() {
+            set["privacy"][k] = v.clone();
+        }
+        s.ok("PUT", "/settings", set.clone()).await;
+        run().await;
+    }
+    // Allowed, but this provider only does chat.
+    let (url, _) = model(vec![]).await;
+    let local = s.ok("POST", "/providers", json!({"name": "Chat", "kind": "custom", "base_url": url})).await;
+    set["models"]["transcription"]["provider_id"] = local["id"].clone();
+    s.ok("PUT", "/settings", set).await;
+    run().await;
 }
 
 #[tokio::test]

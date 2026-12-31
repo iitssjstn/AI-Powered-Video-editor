@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import { player } from "./engine/player";
-import { clipEnd, snap, toSeconds } from "./engine/eval";
+import { clipEnd, durationOf, snap, toSeconds } from "./engine/eval";
+import { type Step, choreograph } from "./engine/live";
 import { ApiError, api, connect, get, post, put, type Command } from "./lib/api";
-import type { ChatMessage, Clip, Media, Profile, Project, SystemInfo, Task, Track, UserInfo, UserSettings } from "./types";
+import type { ChatMessage, Clip, Media, Profile, Project, SystemInfo, Task, Timeline, Track, UserInfo, UserSettings } from "./types";
 
 export interface Toast {
   id: number;
@@ -34,7 +35,16 @@ interface State {
   uploads: UploadItem[];
   toasts: Toast[];
   dialog: null | "settings" | "export" | "history";
+  /** The step of an automatic edit that is being shown. */
+  live: Step | null;
+  liveSpeed: LiveSpeed;
+  /** Visible width of the timeline in pixels. */
+  viewWidth: number;
 }
+
+/** How fast automatic edits are shown. */
+export const LIVE_SPEEDS = { off: ["Uit", 0, 0], fast: ["Snel", 0.45, 6_000], normal: ["Normaal", 1, 16_000], slow: ["Rustig", 2, 45_000] } as const;
+export type LiveSpeed = keyof typeof LIVE_SPEEDS;
 
 export const useStore = create<State>(() => ({
   user: null,
@@ -54,6 +64,9 @@ export const useStore = create<State>(() => ({
   uploads: [],
   toasts: [],
   dialog: null,
+  live: null,
+  liveSpeed: (localStorage.getItem("live-speed") as LiveSpeed) in LIVE_SPEEDS ? (localStorage.getItem("live-speed") as LiveSpeed) : "normal",
+  viewWidth: 1000,
 }));
 
 const { setState: set, getState } = useStore;
@@ -90,9 +103,100 @@ function syncPlayer() {
   if (project) player.load(project.timeline, new Map(media.map((m) => [m.id, m.probe.info])));
 }
 
+// --- watching automatic edits happen --------------------------------------------------------------
+
+/** Version last put in the queue; the next edit is shown as a change from there. */
+let liveFrom: Timeline | null = null;
+let liveRun = 0;
+let liveQueue: Promise<void> = Promise.resolve();
+let waiting = 0;
+
+const catalog = () => new Map(getState().media.map((m) => [m.id, m.probe.info]));
+
+function watch(project: string, revision: number, title: string) {
+  const run = liveRun;
+  waiting++;
+  liveQueue = liveQueue.then(async () => {
+    if (run !== liveRun) return;
+    try {
+      const before = liveFrom ?? getState().project!.timeline;
+      const after = await get<Timeline>(`/projects/${project}/revisions/${revision}/timeline`);
+      liveFrom = after;
+      await perform(before, after, title, run);
+    } catch {
+      // Without the steps the result is still shown below.
+    }
+    if (run !== liveRun) return;
+    waiting--;
+    if (!waiting) await stopLive();
+  });
+}
+
+async function perform(before: Timeline, after: Timeline, title: string, run: number) {
+  const { steps, detail } = choreograph(before, after, catalog(), title);
+  const [, factor, limit] = LIVE_SPEEDS[getState().liveSpeed];
+  if (!factor) return;
+  // Long series go faster, and so does everything when more edits are waiting.
+  const total = steps.reduce((n, s) => n + s.ms, 0) * factor;
+  const pace = factor * Math.min(1, (waiting > 1 ? limit / 2 : limit) / total);
+  const width = getState().viewWidth - 40;
+  const longest = Math.max(...steps.map((s) => durationOf(s.timeline)), 1);
+  // Zoomed out to see everything, but close enough to see what is cut.
+  set({ zoom: Math.min(300, Math.max(width / longest, Math.min(30 / detail, 80))), selected: [] });
+  for (const step of steps) {
+    if (run !== liveRun) return;
+    const ms = Math.max(45, step.ms * pace);
+    set({ live: { ...step, ms } });
+    if (ms >= 200 || step === steps.at(-1)) player.load(step.timeline, catalog());
+    player.seek(step.time);
+    await new Promise((r) => setTimeout(r, ms));
+  }
+}
+
+export const isLive = () => waiting > 0;
+
+/** Ends the show and displays the project as it really is. */
+export async function stopLive() {
+  if (!waiting && !getState().live && !liveFrom) return;
+  liveRun++;
+  waiting = 0;
+  liveFrom = null;
+  const id = getState().project?.id;
+  if (!id) return void set({ live: null });
+  const project = await attempt(() => get<Project>(`/projects/${id}`));
+  if (project && getState().project?.id === id) {
+    show(project);
+    const { zoom, viewWidth } = getState();
+    const width = durationOf(project.timeline) * zoom;
+    if (width > viewWidth * 3 || width < viewWidth * 0.4) set({ zoom: Math.min(120, (viewWidth - 40) / Math.max(1, durationOf(project.timeline))) });
+  }
+  set({ live: null });
+}
+
+/** Windows show the project as it really is, not a step of the show. */
+export async function openDialog(dialog: NonNullable<State["dialog"]>) {
+  await stopLive();
+  set({ dialog });
+}
+
+export function setLiveSpeed(liveSpeed: LiveSpeed) {
+  localStorage.setItem("live-speed", liveSpeed);
+  set({ liveSpeed });
+  if (liveSpeed === "off") void stopLive();
+}
+
+export async function togglePlay() {
+  await stopLive();
+  player.toggle();
+}
+
 let disconnect: (() => void) | null = null;
 
 export async function openProject(id: string) {
+  liveRun++;
+  waiting = 0;
+  liveFrom = null;
+  set({ live: null });
   await attempt(async () => {
     const [project, media, tasks, chat] = await Promise.all([
       get<Project>(`/projects/${id}`),
@@ -110,10 +214,13 @@ export async function openProject(id: string) {
 }
 
 export function closeProject() {
+  liveRun++;
+  waiting = 0;
+  liveFrom = null;
   player.pause();
   disconnect?.();
   disconnect = null;
-  set({ project: null, chat: [], selected: [], dialog: null });
+  set({ project: null, chat: [], selected: [], dialog: null, live: null });
   history.replaceState(null, "", "#");
 }
 
@@ -129,7 +236,7 @@ export async function refresh() {
     ]);
     if (getState().project?.id !== id) return;
     set({ media, tasks, chat });
-    show(project);
+    if (!isLive()) show(project);
   });
 }
 
@@ -164,8 +271,14 @@ function onEvent(e: { type: string; data: any }) {
         set((s) => ({ chat: s.chat.some((m) => m.id === e.data.message.id) ? s.chat : [...s.chat, e.data.message] }));
       break;
     case "project.updated":
+      if (e.data.project_id !== project?.id) break;
+      if (e.data.actor !== "user" && getState().liveSpeed !== "off" && !document.hidden) {
+        player.pause();
+        watch(project!.id, e.data.revision, e.data.label);
+        break;
+      }
       // Own edits already carry the new revision in their reply.
-      if (e.data.project_id === project?.id && !getState().saving && e.data.revision !== project?.revision)
+      if (!getState().saving && !isLive() && e.data.revision !== project?.revision)
         void attempt(async () => show(await get<Project>(`/projects/${project!.id}`)));
       break;
     case "resync":
@@ -178,6 +291,7 @@ let queue: Promise<unknown> = Promise.resolve();
 /** Sends commands one batch at a time, so every edit builds on the previous one. */
 export function edit(commands: Command[], label?: string): Promise<Project | undefined> {
   const run = async () => {
+    await stopLive();
     const p = getState().project;
     if (!p || !commands.length) return undefined;
     set((s) => ({ saving: s.saving + 1 }));
@@ -203,6 +317,7 @@ export function edit(commands: Command[], label?: string): Promise<Project | und
 }
 
 export async function historyStep(kind: "undo" | "redo") {
+  await stopLive();
   const p = getState().project;
   if (!p || !(kind === "undo" ? p.can_undo : p.can_redo)) return;
   await queue;
@@ -211,6 +326,7 @@ export async function historyStep(kind: "undo" | "redo") {
 }
 
 export async function restore(revision: number) {
+  await stopLive();
   const p = getState().project;
   if (!p) return;
   const next = await attempt(() => post<Project>(`/projects/${p.id}/revisions/${revision}/restore`));
@@ -253,6 +369,17 @@ export function findClip(id: string | undefined): { clip: Clip; track: Track; in
   return null;
 }
 
+/** The ids with everything linked to them, in the same order. */
+export function withLinked(ids: string[]): string[] {
+  const clips = (getState().project?.timeline.tracks ?? []).flatMap((t) => t.clips);
+  const links = new Set(clips.filter((c) => c.link && ids.includes(c.id)).map((c) => c.link));
+  return [...ids, ...clips.filter((c) => c.link && links.has(c.link) && !ids.includes(c.id)).map((c) => c.id)];
+}
+
+/** One clip per linked group: the server does the same to the others. */
+export const leaders = <T extends { clip: Clip }>(list: T[]): T[] =>
+  list.filter((x, i) => !x.clip.link || list.findIndex((y) => y.clip.link === x.clip.link) === i);
+
 export const selection = () =>
   getState()
     .selected.map(findClip)
@@ -276,7 +403,7 @@ export function trimTo(edge: "start" | "end") {
   const { time } = getState();
   const chosen = selection();
   const list = chosen.length ? chosen : (getState().project?.timeline.tracks ?? []).filter((t) => !t.locked).flatMap((track) => track.clips.map((clip, index) => ({ clip, track, index })));
-  const cmds = list
+  const cmds = leaders(list)
     .filter(({ clip }) => clip.start < time && clipEnd(clip) > time)
     .map(({ clip }) => ({ type: "trim_clip", clip_id: clip.id, [edge]: time, ripple: true }));
   void edit(cmds);

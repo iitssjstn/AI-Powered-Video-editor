@@ -23,15 +23,19 @@ Bij het eerste gebruik van spraakherkenning wordt eenmalig een spraakmodel gedow
 3. Knip met `S`, verwijder met `Delete`, speel af met de spatiebalk. Alle toetsen staan onder Instellingen en zijn aan te passen.
 4. Klik op **Exporteren**.
 
-**Snelle acties** (tabblad AI) werken meteen, zonder account of AI-model: stiltes verwijderen, ondertitelen, geluid verbeteren, verticaal maken, hoogtepunten en shorts.
+**Effecten** (tabblad Effecten links) zet je met één klik op een clip, of alleen op een moment vanaf de afspeelkop: looks zoals film, VHS en zwart-wit, effecten zoals glitch, schudden en greenscreen, bewegingen en overgangen. De AI kan ze ook gebruiken: “zet een glitch op het moment dat hij schrikt”.
 
-Voor de **AI-chat** kies je onder Instellingen, AI-modellen een provider: Claude, OpenAI, Gemini, OpenRouter, of een model op je eigen computer via Ollama of LM Studio. Je bepaalt zelf hoeveel vrijheid de AI krijgt:
+**Snelle acties** (tabblad AI) werken meteen, zonder account of AI-model: stiltes verwijderen, ondertitelen, geluid verbeteren, verticaal maken, effecten, hoogtepunten en shorts.
+
+Voor de **AI-chat** kies je onder Instellingen, AI-modellen een provider: Claude, OpenAI, Gemini, OpenRouter, Nvidia, of een model op je eigen computer via Ollama of LM Studio. Je bepaalt zelf hoeveel vrijheid de AI krijgt:
 
 | Werkwijze | Wat er gebeurt |
 |---|---|
 | Voorstellen | De AI doet suggesties, jij vinkt aan wat wordt toegepast |
 | Eerst een plan | De AI maakt een plan; jij past het aan of keurt het goed, daarna voert de AI het uit |
 | Autopilot | De AI doet de hele montage en controleert het resultaat |
+
+Je kunt live meekijken op de tijdlijn: elke knip, elk stuk dat verdwijnt en elke ondertitel die erbij komt. De snelheid kies je boven de tijdlijn.
 
 Elke stap van de AI is terug te draaien. Je originele bestanden worden nooit gewijzigd.
 

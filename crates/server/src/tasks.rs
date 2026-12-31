@@ -422,57 +422,37 @@ async fn stage(h: &Handle, m: &media::Media, s: Stage, r: &AnalyzeRequest) -> an
                 return Ok("not_applicable");
             }
             let prefs = settings::load(app, user).await?;
-            let external = settings::model(app, user, Purpose::Transcription, false).await?;
             let language = r.language.clone().unwrap_or_default();
-            let variant = match &external {
-                Some(e) => format!("{}:{language}", e.client.model),
-                None => format!("whisper-{}:{language}", prefs.whisper_model),
-            };
-            let manual = !r.force && media::has_analysis(app, &m.id, "transcript", "manual").await?;
-            if manual || cached("transcript", variant.clone()).await? {
+            if !r.force && media::has_analysis(app, &m.id, "transcript", "manual").await? {
                 return Ok("cached");
             }
             h.message(format!("Spraak uitschrijven: {}", m.name));
-            let t = match external {
-                Some(e) => {
-                    anyhow::ensure!(
-                        e.local || e.privacy.audio,
-                        "geluid naar deze provider sturen staat uit in de privacy-instellingen"
-                    );
-                    transcribe_remote(h, m, &e, &language).await?
+            // A chosen provider goes first, when the privacy settings allow it. Whatever stands in
+            // the way there, speech recognition on this computer still works.
+            let external = settings::model(app, user, Purpose::Transcription, false).await.ok().flatten();
+            let mut found = None;
+            if let Some(e) = external.filter(|e| e.local || e.privacy.audio) {
+                let variant = format!("{}:{language}", e.client.model);
+                if cached("transcript", variant.clone()).await? {
+                    return Ok("cached");
                 }
+                match transcribe_remote(h, m, &e, &language).await {
+                    Ok(t) => found = Some((variant, t)),
+                    Err(_) if h.cancelled() => anyhow::bail!(Cancelled),
+                    Err(error) => {
+                        tracing::warn!("transcription with {} failed: {error:#}", e.client.model);
+                        h.message("De provider kan dit niet uitschrijven; het gebeurt nu op deze computer");
+                    }
+                }
+            }
+            let (variant, t) = match found {
+                Some(x) => x,
                 None => {
-                    if !worker::has_whisper(app, &prefs.whisper_model) {
-                        h.message(format!("Spraakmodel “{}” downloaden (eenmalig)", prefs.whisper_model));
+                    let variant = format!("whisper-{}:{language}", prefs.whisper_model);
+                    if cached("transcript", variant.clone()).await? {
+                        return Ok("cached");
                     }
-                    let args = [
-                        "transcribe",
-                        "--input",
-                        &proxy.to_string_lossy(),
-                        "--model",
-                        &prefs.whisper_model,
-                        "--language",
-                        &language,
-                    ]
-                    .map(String::from);
-                    let v = h.blocking(move |h| worker::run(&h.app, &args, &h.ctl)).await?;
-                    let words = v["words"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|w| {
-                            Some(Word {
-                                text: w["text"].as_str()?.into(),
-                                start: w["start"].as_f64()?,
-                                end: w["end"].as_f64()?,
-                            })
-                        })
-                        .collect();
-                    Transcript {
-                        language: v["language"].as_str().unwrap_or("").into(),
-                        model: prefs.whisper_model,
-                        words,
-                    }
+                    (variant, transcribe_here(h, m, &prefs.whisper_model, &language).await?)
                 }
             };
             media::save_analysis(app, &m.id, "transcript", &variant, &t).await?;
@@ -664,6 +644,30 @@ pub async fn ask_json(h: &Handle, ai: &settings::Model, mut messages: Vec<Messag
         }
     }
     anyhow::bail!("het AI-model gaf geen bruikbaar antwoord")
+}
+
+/// Speech to text on this computer.
+async fn transcribe_here(
+    h: &Handle,
+    m: &media::Media,
+    model: &str,
+    language: &str,
+) -> anyhow::Result<Transcript> {
+    if !worker::has_whisper(&h.app, model) {
+        h.message(format!("Spraakmodel “{model}” downloaden (eenmalig)"));
+    }
+    let proxy = m.derived(&h.app, "proxy.mp4");
+    let input = proxy.to_string_lossy();
+    let args = ["transcribe", "--input", &input, "--model", model, "--language", language].map(String::from);
+    let v = h.blocking(move |h| worker::run(&h.app, &args, &h.ctl)).await?;
+    let word = |w: &Value| {
+        Some(Word { text: w["text"].as_str()?.into(), start: w["start"].as_f64()?, end: w["end"].as_f64()? })
+    };
+    Ok(Transcript {
+        language: v["language"].as_str().unwrap_or("").into(),
+        model: model.into(),
+        words: v["words"].as_array().into_iter().flatten().filter_map(word).collect(),
+    })
 }
 
 async fn transcribe_remote(

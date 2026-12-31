@@ -10,6 +10,7 @@ pub mod highlights;
 pub mod probe;
 pub mod proc;
 pub mod render;
+pub mod speech;
 pub mod text;
 pub mod video;
 

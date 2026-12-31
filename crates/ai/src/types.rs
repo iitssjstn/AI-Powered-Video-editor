@@ -9,6 +9,7 @@ pub enum ProviderKind {
     Anthropic,
     Gemini,
     Openrouter,
+    Nvidia,
     Ollama,
     LmStudio,
     /// Any other server that speaks the OpenAI chat completions protocol.
@@ -22,13 +23,14 @@ impl ProviderKind {
             Self::Anthropic => "https://api.anthropic.com",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             Self::Openrouter => "https://openrouter.ai/api/v1",
+            Self::Nvidia => "https://integrate.api.nvidia.com/v1",
             Self::Ollama => "http://localhost:11434/v1",
             Self::LmStudio => "http://localhost:1234/v1",
             Self::Custom => "",
         }
     }
     pub fn needs_key(self) -> bool {
-        matches!(self, Self::Openai | Self::Anthropic | Self::Gemini | Self::Openrouter)
+        matches!(self, Self::Openai | Self::Anthropic | Self::Gemini | Self::Openrouter | Self::Nvidia)
     }
 }
 

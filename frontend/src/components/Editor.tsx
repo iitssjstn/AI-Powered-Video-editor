@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { player } from "../engine/player";
 import { patch } from "../lib/api";
 import { type Action, actionFor } from "../lib/shortcuts";
-import { attempt, closeProject, historyStep, jumpCut, removeSelected, split, stepFrame, trimTo, useStore } from "../store";
+import { attempt, closeProject, historyStep, jumpCut, isLive, openDialog, removeSelected, split, stepFrame, stopLive, togglePlay, trimTo, useStore } from "../store";
 import type { Project } from "../types";
 import { AiPanel } from "./AiPanel";
 import { Inspector } from "./Inspector";
@@ -13,7 +13,7 @@ import { Preview } from "./Preview";
 import { Timeline, addMarker } from "./Timeline";
 
 const run: Record<Action, () => void> = {
-  play: () => player.toggle(),
+  play: () => void togglePlay(),
   split,
   delete: () => removeSelected(false),
   ripple_delete: () => removeSelected(true),
@@ -32,7 +32,7 @@ const run: Record<Action, () => void> = {
   zoom_in: () => useStore.setState((s) => ({ zoom: Math.min(800, s.zoom * 1.5) })),
   zoom_out: () => useStore.setState((s) => ({ zoom: Math.max(0.5, s.zoom / 1.5) })),
   select_all: () => useStore.setState((s) => ({ selected: s.project!.timeline.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id)) })),
-  export: () => useStore.setState({ dialog: "export" }),
+  export: () => void openDialog("export"),
 };
 
 function useShortcuts() {
@@ -46,6 +46,8 @@ function useShortcuts() {
       e.preventDefault();
       // Otherwise the space bar would also press the focused button.
       if (el.matches("button")) el.blur();
+      // The first key only ends the show, so nothing is changed by surprise.
+      if (isLive() && a !== "play") return void stopLive();
       run[a]();
     };
     window.addEventListener("keydown", down);
@@ -82,13 +84,13 @@ function TopBar() {
       <button className="tool" title="Opnieuw uitvoeren (Ctrl+Shift+Z)" disabled={!p.can_redo} onClick={() => void historyStep("redo")}>
         <Redo2 size={17} />
       </button>
-      <button className="tool" title="Versiegeschiedenis" onClick={() => useStore.setState({ dialog: "history" })}>
+      <button className="tool" title="Versiegeschiedenis" onClick={() => void openDialog("history")}>
         <History size={17} />
       </button>
-      <button className="tool" title="Instellingen" onClick={() => useStore.setState({ dialog: "settings" })}>
+      <button className="tool" title="Instellingen" onClick={() => void openDialog("settings")}>
         <Settings size={17} />
       </button>
-      <button className="btn btn-main ml-1.5" onClick={() => useStore.setState({ dialog: "export" })}>
+      <button className="btn btn-main ml-1.5" onClick={() => void openDialog("export")}>
         <Share size={14} /> Exporteren
       </button>
     </header>

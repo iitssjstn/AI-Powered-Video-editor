@@ -54,6 +54,19 @@ impl Clip {
             "saturation" => self.color.saturation,
             "temperature" => self.color.temperature,
             "blur" => self.effects.blur,
+            "vignette" => self.effects.vignette,
+            "flash" => self.effects.flash,
+            "glitch" => self.effects.glitch,
+            "shake" => self.effects.shake,
+            "rgb_split" => self.effects.rgb_split,
+            "pixelate" => self.effects.pixelate,
+            "grain" => self.effects.grain,
+            "sharpen" => self.effects.sharpen,
+            "scanlines" => self.effects.scanlines,
+            "sepia" => self.effects.sepia,
+            "invert" => self.effects.invert,
+            "posterize" => self.effects.posterize,
+            "mirror" => self.effects.mirror,
             "volume_db" => self.audio.volume_db,
             "pan" => self.audio.pan,
             _ => 0.0,
@@ -62,7 +75,7 @@ impl Clip {
 }
 
 /// Keyframable properties with their allowed range.
-pub const PROPERTIES: [(&str, f64, f64); 13] = [
+pub const PROPERTIES: [(&str, f64, f64); 26] = [
     ("x", -10.0, 10.0),
     ("y", -10.0, 10.0),
     ("scale", 0.0, 20.0),
@@ -76,7 +89,38 @@ pub const PROPERTIES: [(&str, f64, f64); 13] = [
     ("blur", 0.0, 60.0),
     ("volume_db", -60.0, 24.0),
     ("pan", -1.0, 1.0),
+    ("vignette", 0.0, 1.0),
+    ("flash", 0.0, 1.0),
+    ("glitch", 0.0, 1.0),
+    ("shake", 0.0, 1.0),
+    ("rgb_split", 0.0, 1.0),
+    ("pixelate", 0.0, 1.0),
+    ("grain", 0.0, 1.0),
+    ("sharpen", 0.0, 1.0),
+    ("scanlines", 0.0, 1.0),
+    ("sepia", 0.0, 1.0),
+    ("invert", 0.0, 1.0),
+    ("posterize", 0.0, 1.0),
+    ("mirror", 0.0, 1.0),
 ];
+
+/// Per-pixel effects of a layer at one moment.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Fx {
+    pub flash: f64,
+    pub glitch: f64,
+    pub rgb_split: f64,
+    pub pixelate: f64,
+    pub grain: f64,
+    pub sharpen: f64,
+    pub scanlines: f64,
+    pub sepia: f64,
+    pub invert: f64,
+    pub posterize: f64,
+    pub mirror: f64,
+    /// Counts 24 times per second; makes noise move the same way everywhere.
+    pub tick: u32,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Layer {
@@ -100,6 +144,7 @@ pub struct Layer {
     pub color: ColorAdjust,
     pub blur: f64,
     pub vignette: f64,
+    pub fx: Fx,
 }
 
 /// Index of the clip whose picture runs under `clips[i]`'s transition, if it is adjacent.
@@ -143,14 +188,34 @@ pub fn layers(tl: &Timeline, media: &Catalog, t: f64) -> Vec<Layer> {
             continue;
         }
         for (i, role) in active(track, t, &tl.settings) {
-            if let Some(layer) = layer(tl, media, &track.clips[i], t, role) {
+            let clip = &track.clips[i];
+            if let Some(layer) = layer(tl, media, clip, t, role) {
                 if layer.opacity > 0.0 {
+                    if clip.effects.blur_background && clip.media_id().is_some() {
+                        out.push(backdrop(tl, media, clip, &layer));
+                    }
                     out.push(layer);
                 }
             }
         }
     }
     out
+}
+
+/// Enlarged, blurred and darkened copy that fills the canvas behind a clip.
+fn backdrop(tl: &Timeline, media: &Catalog, clip: &Clip, front: &Layer) -> Layer {
+    let (cw, ch) = (tl.settings.width as f64, tl.settings.height as f64);
+    let tf = &clip.transform;
+    let info = clip.media_id().and_then(|m| media.get(&m));
+    let (w, h) = info.map_or((cw, ch), |i| {
+        let sw = i.width as f64 * (1.0 - tf.crop_left - tf.crop_right);
+        let sh = i.height as f64 * (1.0 - tf.crop_top - tf.crop_bottom);
+        let fit = (cw / sw).max(ch / sh) * 1.1;
+        (sw * fit, sh * fit)
+    });
+    let color = ColorAdjust { brightness: (front.color.brightness - 0.2).max(-1.0), ..front.color.clone() };
+    let base = Layer { cx: 0.5, cy: 0.5, w, h, scale: 1.0, rotation: 0.0, color, ..front.clone() };
+    Layer { blur: 36.0, vignette: 0.0, fx: Fx::default(), ..base }
 }
 
 fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Option<Layer> {
@@ -161,6 +226,30 @@ fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Opt
     let mut scale = clip.prop("scale", local);
     let mut opacity = clip.prop("opacity", local);
     let mut window = [0.0, 0.0, 1.0, 1.0];
+    let mut rotation = clip.prop("rotation", local);
+    let mut blur = clip.prop("blur", local);
+    let mut look = Fx {
+        flash: clip.prop("flash", local),
+        glitch: clip.prop("glitch", local),
+        rgb_split: clip.prop("rgb_split", local),
+        pixelate: clip.prop("pixelate", local),
+        grain: clip.prop("grain", local),
+        sharpen: clip.prop("sharpen", local),
+        scanlines: clip.prop("scanlines", local),
+        sepia: clip.prop("sepia", local),
+        invert: clip.prop("invert", local),
+        posterize: clip.prop("posterize", local),
+        mirror: clip.prop("mirror", local),
+        tick: (t * 24.0 + EPS).floor().max(0.0) as u32,
+    };
+    let shake = clip.prop("shake", local);
+    if shake > 0.0 {
+        cx += shake * 0.02 * ((t * 37.7).sin() + (t * 23.1 + 1.3).sin());
+        cy += shake * 0.02 * ((t * 41.3 + 0.7).sin() + (t * 19.7 + 2.9).sin());
+        rotation += shake * 1.5 * (t * 31.0 + 2.1).sin();
+        // Slightly larger, so the edges stay out of view.
+        scale *= 1.0 + shake * 0.1;
+    }
     let fx = &clip.effects;
     if fx.fade_in > 0.0 {
         opacity *= (local / fx.fade_in).clamp(0.0, 1.0);
@@ -184,6 +273,34 @@ fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Opt
                 scale *= 1.3 - 0.3 * p;
             }
             (TransitionKind::Zoom, false) => scale *= 1.0 + 0.3 * p,
+            (TransitionKind::SlideUp, true) => cy += 1.0 - p,
+            (TransitionKind::SlideUp, false) => cy -= p,
+            (TransitionKind::SlideDown, true) => cy -= 1.0 - p,
+            (TransitionKind::SlideDown, false) => cy += p,
+            (TransitionKind::Flash, incoming) => {
+                // White is strongest halfway, where the pictures change places.
+                opacity *= if incoming == (p >= 0.5) { 1.0 } else { 0.0 };
+                look.flash = look.flash.max(1.0 - (2.0 * p - 1.0).abs());
+            }
+            (TransitionKind::Glitch, incoming) => {
+                opacity *= if incoming == (p >= 0.5) { 1.0 } else { 0.0 };
+                look.glitch = look.glitch.max(1.0 - 0.6 * (2.0 * p - 1.0).abs());
+            }
+            (TransitionKind::Blur, incoming) => {
+                opacity *= if incoming { p } else { 1.0 };
+                blur = blur.max(40.0 * if incoming { 1.0 - p } else { p });
+            }
+            (TransitionKind::Spin, incoming) => {
+                let q = if incoming { 1.0 - p } else { p };
+                opacity *= if incoming { p } else { 1.0 };
+                rotation += if incoming { -120.0 } else { 120.0 } * q * q;
+                scale *= 1.0 + 0.6 * q;
+            }
+            (TransitionKind::Whip, incoming) => {
+                let e = ease(Easing::EaseInOut, p);
+                cx += if incoming { 1.0 - e } else { -e };
+                blur = blur.max(30.0 * (1.0 - (2.0 * p - 1.0).abs()));
+            }
             _ => {}
         }
     }
@@ -222,6 +339,20 @@ fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Opt
                     opacity *= p;
                     cy += 0.03 * (1.0 - e);
                 }
+                TextAnimation::SlideLeft => {
+                    opacity *= p;
+                    cx += 0.08 * (1.0 - e);
+                }
+                TextAnimation::Bounce => {
+                    // Shoots past its size and comes back.
+                    let q = (local / (TEXT_ANIM * 2.0)).clamp(0.0, 1.0) - 1.0;
+                    opacity *= (p * 3.0).min(1.0);
+                    scale *= (1.0 + 2.7 * q * q * q + 1.7 * q * q).max(0.0);
+                }
+                TextAnimation::Zoom => {
+                    opacity *= p;
+                    scale *= 1.8 - 0.8 * e;
+                }
             }
             (0.0, 0.0)
         }
@@ -236,7 +367,7 @@ fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Opt
         w,
         h,
         scale,
-        rotation: clip.prop("rotation", local),
+        rotation,
         opacity,
         window,
         color: ColorAdjust {
@@ -249,8 +380,9 @@ fn layer(tl: &Timeline, media: &Catalog, clip: &Clip, t: f64, role: Role) -> Opt
             shadows: c.shadows,
             highlights: c.highlights,
         },
-        blur: clip.prop("blur", local),
-        vignette: clip.effects.vignette,
+        blur,
+        vignette: clip.prop("vignette", local),
+        fx: look,
     })
 }
 

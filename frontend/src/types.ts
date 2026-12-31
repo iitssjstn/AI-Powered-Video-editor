@@ -1,7 +1,7 @@
 // Mirrors crates/core/src/model.rs.
 export type TrackKind = "video" | "audio" | "subtitle";
 export type Easing = "linear" | "hold" | "ease_in" | "ease_out" | "ease_in_out";
-export type TransitionKind = "crossfade" | "dip" | "wipe_left" | "wipe_right" | "slide_left" | "slide_right" | "zoom";
+export type TransitionKind = "crossfade" | "dip" | "wipe_left" | "wipe_right" | "slide_left" | "slide_right" | "slide_up" | "slide_down" | "zoom" | "flash" | "blur" | "spin" | "glitch" | "whip";
 
 export interface Settings {
   width: number;
@@ -29,7 +29,7 @@ export interface TextStyle {
   box_color: string;
   shadow: boolean;
   max_width: number;
-  animation: "none" | "fade" | "pop" | "slide_up";
+  animation: "none" | "fade" | "pop" | "slide_up" | "slide_left" | "bounce" | "zoom";
 }
 export type Content =
   | { type: "media"; media_id: string; source_in: number; speed: number }
@@ -64,6 +64,25 @@ export interface Effects {
   vignette: number;
   fade_in: number;
   fade_out: number;
+  flash: number;
+  glitch: number;
+  shake: number;
+  rgb_split: number;
+  pixelate: number;
+  grain: number;
+  sharpen: number;
+  scanlines: number;
+  sepia: number;
+  invert: number;
+  posterize: number;
+  mirror: number;
+  blur_background: boolean;
+  chroma_key?: ChromaKey;
+}
+export interface ChromaKey {
+  color: string;
+  tolerance: number;
+  softness: number;
 }
 export interface AudioProcessing {
   denoise: number;
@@ -93,6 +112,8 @@ export interface Clip {
   start: number;
   duration: number;
   content: Content;
+  /** Clips with the same link belong together, such as a picture and its sound. */
+  link?: string;
   transform: Transform;
   color: ColorAdjust;
   effects: Effects;
