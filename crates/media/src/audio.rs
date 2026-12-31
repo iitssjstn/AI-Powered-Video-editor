@@ -209,7 +209,7 @@ pub fn mix(
                 ]
             };
             let (g0, g1) = (gain(t0.max(item.from)), gain(t1.min(item.to) - 1e-5));
-            for (i, s) in bytes[..got / 8 * 8].chunks_exact(8).enumerate() {
+            for (i, s) in bytes[..got / 8 * 8].as_chunks::<8>().0.iter().enumerate() {
                 let k = i as f64 / (n - offset) as f64;
                 let g = |j: usize| (g0[j] + (g1[j] - g0[j]) * k) as f32;
                 let l = f32::from_le_bytes([s[0], s[1], s[2], s[3]]);

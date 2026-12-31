@@ -110,7 +110,9 @@ pub fn visual(tools: &Tools, file: &Path, duration: f64, fps: f64, ctl: &Ctl) ->
         }
         let mut hist = [0f32; 512];
         let luma: Vec<f32> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| {
                 hist[(p[0] as usize >> 5) << 6 | (p[1] as usize >> 5) << 3 | p[2] as usize >> 5] += 1.0;
                 (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0
@@ -133,7 +135,7 @@ pub fn visual(tools: &Tools, file: &Path, duration: f64, fps: f64, ctl: &Ctl) ->
                 sharp += l * l;
             }
         }
-        if stats.len() % (rate / 2.0).round().max(1.0) as usize == 0 {
+        if stats.len().is_multiple_of((rate / 2.0).round().max(1.0) as usize) {
             hashes.push(dhash(&luma));
         }
         stats.push(FrameStat { diff, hist: hd, luma: luma.iter().sum::<f32>() / n, sharp: sharp / n });
@@ -220,7 +222,7 @@ fn summarize_visual(
     let mut runs = |kind: &str, min: f64, test: &dyn Fn(&FrameStat) -> bool| {
         let mut from = None;
         for i in 0..=n {
-            let hit = i < n && test(&stats[i]);
+            let hit = stats.get(i).is_some_and(test);
             match (hit, from) {
                 (true, None) => from = Some(i),
                 (false, Some(a)) => {
@@ -276,7 +278,7 @@ pub fn audio(tools: &Tools, file: &Path, duration: f64, ctl: &Ctl) -> Result<(Au
     let per_peak = RATE / WAVEFORM_RATE;
     tools.stream(c, block * 2, &ctl.part(0.0, 0.8), |b| {
         let s: Vec<f32> =
-            b.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.0).collect();
+            b.as_chunks::<2>().0.iter().map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.0).collect();
         if s.is_empty() {
             return;
         }

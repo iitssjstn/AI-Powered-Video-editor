@@ -11,3 +11,4 @@ test-results
 !/desktop/bundle/README.md
 /desktop/gen
 playwright-report
+/workers/analysis/build

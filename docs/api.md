@@ -1,0 +1,70 @@
+# API
+
+Alles wat de interface doet, loopt via de REST API onder `/api/v1`. De volledige beschrijving staat in het draaiende programma:
+
+- `/api/docs`: leesbare documentatie
+- `/api/openapi.json`: OpenAPI 3
+
+In het geïnstalleerde programma is het adres `http://127.0.0.1:47321`, zolang Cutline open is. Is die poort bezet, dan kiest het programma een andere; het actuele adres en de knop voor een API-key staan onder Instellingen, API en webhooks. Zonder venster draaien kan [als server](ontwikkelen.md#als-server-draaien), standaard op poort 8080.
+
+## Toegang
+
+Stuur bij elke aanvraag `Authorization: Bearer <API-key>`. Een key heeft een of meer rechten: `read`, `write`, `render`, `ai`, `admin`. Bij te veel aanvragen volgt status 429 met een `Retry-After`.
+
+Fouten hebben altijd deze vorm:
+
+```json
+{ "error": { "status": 422, "message": "no clip to split at 500.00s" } }
+```
+
+## Een complete montage
+
+```bash
+API=http://127.0.0.1:47321/api/v1
+AUTH="Authorization: Bearer $CUTLINE_KEY"
+
+PROJECT=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name":"Automatisch"}' $API/projects | jq -r .id)
+
+curl -s -H "$AUTH" -F file=@opname.mp4 "$API/media/upload?project_id=$PROJECT"
+
+# De AI doet de montage
+TASK=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"project_id\":\"$PROJECT\",\"prompt\":\"Maak een samenvatting van 3 minuten\",\"mode\":\"autopilot\"}" \
+  $API/ai/tasks | jq -r .id)
+
+curl -s -H "$AUTH" $API/tasks/$TASK
+
+# Exporteren en downloaden
+RENDER=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"settings":{"container":"mp4","loudness_lufs":-14}}' $API/projects/$PROJECT/render | jq -r .id)
+
+curl -s -H "$AUTH" -OJ $API/tasks/$RENDER/download
+```
+
+Zonder taalmodel kan het ook: voer losse tools uit met `POST /projects/{id}/tools/{tool}`, bijvoorbeeld `remove_silences`, `add_captions` of `make_shorts`. `GET /tools` geeft de lijst met hun invoer.
+
+## Bewerken
+
+`PATCH /projects/{id}/timeline` voert een reeks commando's uit, alles of niets:
+
+```json
+{
+  "base_revision": 42,
+  "commands": [
+    { "type": "split", "time": 12.5 },
+    { "type": "delete_ranges", "ranges": [{ "start": 3, "end": 5 }], "ripple": true }
+  ]
+}
+```
+
+`base_revision` is optioneel. Is het project intussen gewijzigd, dan krijg je status 409 en verandert er niets.
+
+## Voortgang
+
+- **WebSocket** `/api/v1/events`: berichten `task.updated`, `project.updated`, `media.updated` en `ai.message`.
+- **Webhooks**: `task.completed`, `task.failed`, `task.cancelled` en `task.waiting_approval`. Controleer de afzender met `X-Cutline-Signature`: `sha256=` gevolgd door de HMAC-SHA256 van `<X-Cutline-Timestamp>.<body>` met het geheim van de webhook. Mislukte leveringen worden zes keer geprobeerd.
+
+## Versies
+
+Binnen `/api/v1` komen er alleen velden en adressen bij. Wijzigingen die bestaande programma's breken, krijgen `/api/v2`.

@@ -185,7 +185,7 @@ fn level(path: &Path, from: f64, to: f64) -> f64 {
         .args(["-map", "0:a:0", "-af", &format!("atrim={from}:{to},pan=mono|c0=c0"), "-f", "f32le", "-"])
         .output()
         .unwrap();
-    let s: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let s: Vec<f32> = out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     20.0 * (s.iter().map(|v| (v * v) as f64).sum::<f64>() / s.len() as f64).sqrt().max(1e-9).log10()
 }
 
@@ -438,7 +438,7 @@ fn text_highlights_the_spoken_word() {
     let plain = text::render("Een twee", &style, &words, None, 1920, 1080, 1.0);
     let hot = text::render("Een twee", &style, &words, Some(1), 1920, 1080, 1.0);
     let yellow = |s: &cutline_media::compose::Sprite| {
-        s.data.chunks_exact(4).filter(|p| p[3] > 200 && p[2] < 40).map(|_| 1).sum::<i32>()
+        s.data.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && p[2] < 40).map(|_| 1).sum::<i32>()
     };
     assert_eq!((plain.w, plain.h), (hot.w, hot.h), "highlighting must not move the text");
     assert_eq!(yellow(&plain), 0);

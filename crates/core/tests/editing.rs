@@ -160,7 +160,7 @@ fn invalid_batches_change_nothing_and_explain_why() {
         ),
     ];
     for (c, want) in cases {
-        let err = apply_all(&tl, &[c.clone()], &m).unwrap_err().to_string();
+        let err = apply_all(&tl, std::slice::from_ref(&c), &m).unwrap_err().to_string();
         assert!(err.contains(want), "{c:?} -> {err}");
     }
     let nan = Command::UpdateClips {

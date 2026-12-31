@@ -1,0 +1,69 @@
+"""Runs the worker on generated speech and a public-domain portrait. Needs FFmpeg with flite."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+WORKER = Path(__file__).with_name("cutline_worker.py")
+LINES = [
+    ("slt", "Hello and welcome to this new video about video editing. Today I will show you how it works."),
+    ("rms", "Thank you very much. I have been looking forward to this conversation for a long time."),
+    ("slt", "So tell me, how did you get started with making films in the first place?"),
+    ("rms", "Well, that is a long story. I bought my first camera when I was twelve years old."),
+]
+
+
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-y", "-nostdin", "-loglevel", "error", *map(str, args)], check=True)
+
+
+def worker(*args):
+    out = subprocess.run([sys.executable, "-I", WORKER, *map(str, args)], capture_output=True, text=True)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+
+
+class Worker(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+
+    def run_worker(self, *args):
+        out = self.dir / "out.json"
+        worker(*args, "--output", out, "--models", self.dir / "models")
+        return json.loads(out.read_text())
+
+    def test_speakers_are_told_apart(self):
+        words, parts, at = [], [], 0.0
+        for i, (voice, text) in enumerate(LINES):
+            part = self.dir / f"{i}.wav"
+            ffmpeg("-f", "lavfi", "-i", f"flite=text='{text}':voice={voice}", "-af", "aresample=48000,apad=pad_dur=0.8", part)
+            probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", part], capture_output=True, text=True)
+            length = float(probe.stdout)
+            words.append({"text": "x", "start": at + 0.1, "end": at + length - 0.9})
+            parts.append(f"file '{part.as_posix()}'")
+            at += length
+        (self.dir / "list.txt").write_text("\n".join(parts))
+        (self.dir / "words.json").write_text(json.dumps(words))
+        ffmpeg("-f", "concat", "-safe", "0", "-i", self.dir / "list.txt", self.dir / "talk.wav")
+        result = self.run_worker("diarize", "--input", self.dir / "talk.wav", "--words", self.dir / "words.json")
+        self.assertEqual([t["speaker"] for t in result["turns"]], [0, 1, 0, 1])
+
+    def test_faces_and_objects_are_found(self):
+        photo = Path(importlib.util.find_spec("matplotlib").origin).parent / "mpl-data/sample_data/grace_hopper.jpg"
+        ffmpeg("-loop", "1", "-i", photo, "-filter_complex",
+               "color=0x335577:s=1280x720:r=30[b];[0]scale=-2:600[p];[b][p]overlay=x='100+t*100':y=100", "-t", "4", self.dir / "v.mp4")
+        result = self.run_worker("detect", "--input", self.dir / "v.mp4", "--duration", "4")
+        self.assertEqual(len(result["faces"]), 4)
+        x = [f["faces"][0]["box"][0] for f in result["faces"]]
+        self.assertEqual(x, sorted(x), "the face moves to the right")
+        self.assertIn("person", {o["label"] for f in result["objects"] for o in f["objects"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

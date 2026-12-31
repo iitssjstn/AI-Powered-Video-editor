@@ -197,11 +197,11 @@ pub fn render(
     }
     if outline > 0.2 {
         let c = color(&style.outline_color);
-        for (px, m) in out.chunks_exact_mut(4).zip(&edge) {
+        for (px, m) in out.as_chunks_mut::<4>().0.iter_mut().zip(&edge) {
             over(px, c, *m as f32 / 255.0);
         }
     }
-    for (px, f) in out.chunks_exact_mut(4).zip(fill.chunks_exact(4)) {
+    for (px, f) in out.as_chunks_mut::<4>().0.iter_mut().zip(fill.as_chunks::<4>().0) {
         over(px, [f[0], f[1], f[2], 255], f[3] as f32 / 255.0);
     }
     Sprite { w: w as u32, h: h as u32, data: out }

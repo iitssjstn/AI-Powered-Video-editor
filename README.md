@@ -1,1 +1,43 @@
-# AI-Powered-Video-editor
+# Cutline
+
+Een video-editor waarin een AI-assistent het montagewerk kan doen, terwijl jij de controle houdt. Je monteert zelf op een tijdlijn, of je typt wat er moet gebeuren: “haal de stiltes eruit en maak er drie verticale video’s van”.
+
+Cutline is een gewoon programma dat je installeert. Alles draait op je eigen computer: je video’s, de analyse en de export.
+
+## Installeren
+
+1. Ga naar [Releases](../../releases) en open **Nieuwste versie**.
+2. Download het bestand voor jouw computer:
+   - **Windows 10 of 11:** het bestand dat eindigt op `-setup.exe`
+   - **Ubuntu, Debian of Linux Mint:** het bestand dat eindigt op `.deb`
+3. Open het bestand en volg de stappen.
+
+Windows kan waarschuwen voor een onbekende uitgever, omdat de installer niet digitaal ondertekend is. Kies dan **Meer informatie** en **Toch uitvoeren**. FFmpeg en de onderdelen voor beeld- en geluidsanalyse zitten in het programma.
+
+Bij het eerste gebruik van spraakherkenning wordt eenmalig een spraakmodel gedownload (ongeveer 500 MB voor de standaardinstelling).
+
+## Beginnen
+
+1. Maak een project en klik op **Importeren**.
+2. Sleep je video naar de tijdlijn.
+3. Knip met `S`, verwijder met `Delete`, speel af met de spatiebalk. Alle toetsen staan onder Instellingen en zijn aan te passen.
+4. Klik op **Exporteren**.
+
+**Snelle acties** (tabblad AI) werken meteen, zonder account of AI-model: stiltes verwijderen, ondertitelen, geluid verbeteren, verticaal maken, hoogtepunten en shorts.
+
+Voor de **AI-chat** kies je onder Instellingen, AI-modellen een provider: Claude, OpenAI, Gemini, OpenRouter, of een model op je eigen computer via Ollama of LM Studio. Je bepaalt zelf hoeveel vrijheid de AI krijgt:
+
+| Werkwijze | Wat er gebeurt |
+|---|---|
+| Voorstellen | De AI doet suggesties, jij vinkt aan wat wordt toegepast |
+| Eerst een plan | De AI maakt een plan; jij past het aan of keurt het goed, daarna voert de AI het uit |
+| Autopilot | De AI doet de hele montage en controleert het resultaat |
+
+Elke stap van de AI is terug te draaien. Je originele bestanden worden nooit gewijzigd.
+
+## Documentatie
+
+- [Architectuur](docs/architectuur.md): opbouw, datamodel, beveiliging en keuzes
+- [API](docs/api.md): Cutline aansturen vanuit andere programma’s
+- [Ontwikkelen](docs/ontwikkelen.md): bouwen, testen en als server draaien
+- [Roadmap](docs/roadmap.md): wat er is en wat nog komt

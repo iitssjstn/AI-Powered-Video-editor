@@ -1,0 +1,36 @@
+# Roadmap
+
+Status van de vier fasen, en wat er bewust nog niet in zit.
+
+## Wat er is
+
+**Fase 1, fundament.** Projecten, import (video, audio, afbeeldingen), realtime voorbeeld, tijdlijn met meerdere tracks, knippen, trimmen, splitsen, samenvoegen, slepen met magnetisch uitlijnen, overgangen, tekst, ongedaan maken, versiegeschiedenis, automatisch opslaan, export, REST API.
+
+**Fase 2, AI.** Zeven soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 23 montagetools, kosten per opdracht, privacy-instellingen.
+
+**Fase 3, professioneel.** Keyframes met verloop, kleurcorrectie en looks, vervaging en vignet, mixer met solo en meters, ruisonderdrukking en stemverbetering, voorbeeldversies van grote bestanden, hardwarematige codering met terugval op de processor.
+
+**Fase 4, automatisering.** Drie werkwijzen (voorstellen, eerst een plan, autopilot), hoogtepunten, shorts die gezichten volgen, tien ingebouwde montageprofielen plus eigen profielen, webhooks.
+
+## Nog niet op echte systemen getest
+
+De code is er, maar deze onderdelen konden tijdens de ontwikkeling niet in het echt worden uitgeprobeerd:
+
+- **Video-encoders van NVIDIA, Intel en AMD.** Het programma test bij het starten welke encoder werkt en valt anders terug op de processor.
+- **De AI-providers zelf.** De drie protocollen zijn getest tegen een nagebouwde server, niet met echte accounts.
+- **Lokale spraakherkenning (Whisper).** Het model kon in de ontwikkelomgeving niet worden gedownload.
+
+## Volgende stappen
+
+1. Snelheidsverloop binnen een clip, eigen LUT-bestanden en chromakey.
+2. Tekst bewerken als transcript: woorden verwijderen in de tekst en zo de video knippen.
+3. Installers digitaal ondertekenen, en automatisch bijwerken.
+4. macOS-versie.
+5. Projecten delen tussen gebruikers op een server.
+6. Betere sprekerherkenning met een getraind stemmodel.
+7. Onderbroken uploads hervatten.
+
+## Afwijkingen van het oorspronkelijke plan
+
+- **SQLite in plaats van PostgreSQL, en geen Docker.** Cutline is een programma dat je installeert. Een databaseserver of container past daar niet bij. Zie [architectuur](architectuur.md#belangrijke-keuzes).
+- **MediaPipe in plaats van ONNX-modellen** voor gezichten en objecten: kant-en-klare, vrij te gebruiken modellen die snel zijn op een gewone processor.

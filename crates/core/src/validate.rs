@@ -29,7 +29,7 @@ pub fn validate(tl: &Timeline, media: &Catalog) -> Result<(), EditError> {
     if !(16..=8192).contains(&s.width) || !(16..=8192).contains(&s.height) {
         return invalid("canvas size must be between 16 and 8192 pixels");
     }
-    if s.width % 2 != 0 || s.height % 2 != 0 {
+    if !s.width.is_multiple_of(2) || !s.height.is_multiple_of(2) {
         return invalid("canvas width and height must be even");
     }
     if s.fps_num == 0 || s.fps_den == 0 {

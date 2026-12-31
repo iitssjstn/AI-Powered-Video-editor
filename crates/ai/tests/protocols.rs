@@ -12,14 +12,12 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+type Replies = Arc<Mutex<std::vec::IntoIter<(u16, Value)>>>;
 
 async fn serve(replies: Vec<(u16, Value)>) -> (String, Log) {
     let log: Log = Default::default();
     let queue = Arc::new(Mutex::new(replies.into_iter()));
-    let handler = |State((log, queue)): State<(Log, Arc<Mutex<std::vec::IntoIter<(u16, Value)>>>)>,
-                   uri: Uri,
-                   h: HeaderMap,
-                   body: String| async move {
+    let handler = |State((log, queue)): State<(Log, Replies)>, uri: Uri, h: HeaderMap, body: String| async move {
         log.lock().unwrap().push((uri.path().into(), h, serde_json::from_str(&body).unwrap_or_default()));
         let (s, v) = queue.lock().unwrap().next().expect("unexpected request");
         (StatusCode::from_u16(s).unwrap(), Json(v))

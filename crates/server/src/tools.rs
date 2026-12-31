@@ -1566,7 +1566,9 @@ impl Ctx {
         for (f, x) in frames.iter().zip(&times) {
             let luma = f
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64)
                 .sum::<f64>()
                 / (f.w * f.h) as f64;
@@ -1638,7 +1640,7 @@ impl Ctx {
 }
 
 fn jpeg(s: &cutline_media::compose::Sprite) -> Result<String> {
-    let rgb: Vec<u8> = s.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rgb: Vec<u8> = s.data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut out = vec![];
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
         .encode(&rgb, s.w, s.h, image::ExtendedColorType::Rgb8)

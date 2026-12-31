@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/media", "crates/ai", "crates/server"]
+members = ["crates/core", "crates/media", "crates/ai", "crates/server", "desktop"]
+# The desktop program needs system libraries for its window; build it with -p cutline-desktop.
+default-members = ["crates/core", "crates/media", "crates/ai", "crates/server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,3 +33,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

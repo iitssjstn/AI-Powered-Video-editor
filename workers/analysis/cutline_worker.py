@@ -13,6 +13,7 @@ import math
 import os
 import subprocess
 import sys
+import types
 import urllib.request
 from pathlib import Path
 
@@ -89,6 +90,10 @@ def transcribe(a):
 
 
 def detect(a):
+    # mediapipe imports these only for drawing results on screen, which is not done here.
+    # Leaving them out saves hundreds of megabytes in the installer.
+    for name in ("cv2", "matplotlib", "matplotlib.pyplot"):
+        sys.modules.setdefault(name, types.ModuleType(name))
     import mediapipe as mp
     import numpy as np
     from mediapipe.tasks import python as tasks

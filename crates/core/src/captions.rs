@@ -91,7 +91,10 @@ pub fn group_words(words: &[Word], opts: &CaptionOptions) -> Vec<Cue> {
         if let (Some(first), Some(last)) = (current.first(), current.last()) {
             let chars: usize = current.iter().map(|x| x.text.chars().count() + 1).sum();
             let sentence_end = last.text.ends_with(['.', '?', '!']);
-            if chars + w.text.chars().count() > opts.max_chars
+            // The last word of a sentence may stick out a little rather than stand alone.
+            let last_word = w.text.ends_with(['.', '?', '!']);
+            let limit = if last_word { opts.max_chars * 13 / 10 } else { opts.max_chars };
+            if chars + w.text.chars().count() > limit
                 || w.end - first.start > opts.max_seconds
                 || w.start - last.end > opts.max_gap
                 || sentence_end

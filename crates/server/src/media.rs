@@ -200,19 +200,21 @@ pub async fn words(app: &App, media: &str) -> Result<Vec<Word>> {
 
 // --- import ------------------------------------------------------------------------------------
 
-async fn register(
-    app: &App,
-    user: &str,
-    name: &str,
+/// A readable file that is not in the library yet.
+struct Found {
+    name: String,
     path: String,
+    /// Used where it is, instead of copied into the media folder.
     linked: bool,
-    size: i64,
+    size: u64,
     hash: String,
     probe: Probe,
-) -> Result<Media> {
+}
+
+async fn register(app: &App, user: &str, f: Found) -> Result<Media> {
     let id = new_id();
     sqlx::query("INSERT INTO media (id, user_id, name, path, linked, size, hash, probe, status, created_at) VALUES (?,?,?,?,?,?,?,?,'processing',?)")
-        .bind(&id).bind(user).bind(name.chars().take(250).collect::<String>()).bind(path).bind(linked).bind(size).bind(hash).bind(Db(probe)).bind(now())
+        .bind(&id).bind(user).bind(f.name.chars().take(250).collect::<String>()).bind(f.path).bind(f.linked).bind(f.size as i64).bind(f.hash).bind(Db(f.probe)).bind(now())
         .execute(&app.db)
         .await?;
     std::fs::create_dir_all(app.cfg.dir("derived").join(&id))?;
@@ -290,7 +292,12 @@ async fn upload(
             None => {
                 let p = probe(&app, tmp.0.clone()).await?;
                 tokio::fs::rename(&tmp.0, app.cfg.dir("media").join(&file_name)).await?;
-                register(&app, &a.user_id, &name, file_name, false, size as i64, hash, p).await?
+                register(
+                    &app,
+                    &a.user_id,
+                    Found { name, path: file_name, linked: false, size, hash, probe: p },
+                )
+                .await?
             }
         };
         if let Some(p) = project {
@@ -366,8 +373,12 @@ pub async fn import_path(app: &App, user: &str, path: &str, project: Option<&str
         None => {
             let p = probe(app, full.clone()).await?;
             let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            register(app, user, &name, full.to_string_lossy().into_owned(), true, size as i64, hash, p)
-                .await?
+            register(
+                app,
+                user,
+                Found { name, path: full.to_string_lossy().into_owned(), linked: true, size, hash, probe: p },
+            )
+            .await?
         }
     };
     if let Some(p) = project {
