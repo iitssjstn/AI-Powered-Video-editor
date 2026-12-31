@@ -60,6 +60,10 @@ Zonder taalmodel kan het ook: voer losse tools uit met `POST /projects/{id}/tool
 
 Een video die je met `add_media` op een videotrack zet, krijgt vanzelf een gekoppelde geluidsclip op een audiotrack. Gekoppelde clips worden samen geknipt, verplaatst en verwijderd. Wil je dat niet, geef dan `"separate_audio": false` mee, of ontkoppel ze met `set_link`.
 
+Een effect zet je erop met `{"type": "apply_effect", "effect": "glitch", "strength": 0.8, "start": 12.0, "end": 12.5}`. Zonder `start` en `end` geldt het voor hele clips, met `clip_ids` alleen voor die clips, en `"effect": "none"` haalt alles weer weg.
+
+De tool `build_montage` schuift de randen van stukken een klein beetje op, zodat woorden heel blijven. Met `"exact": true` gebruikt hij precies jouw tijden.
+
 `base_revision` is optioneel. Is het project intussen gewijzigd, dan krijg je status 409 en verandert er niets.
 
 ## Voortgang

@@ -40,6 +40,12 @@
 
 **Zuinig met aanvragen aan taalmodellen.** Cutline analyseert eerst zelf en zet analyse, hoogtepunten en transcript in het eerste bericht. Met de tool `edit_video` geeft het model de hele montage in één keer door.
 
+**Effecten bestaan één keer.** `crates/core/src/effects.rs` vertaalt een kant-en-klaar effect naar gewone waarden en keyframes. De interface, de AI en de API gebruiken hetzelfde commando `apply_effect`. De rekenregels per pixel staan in `compose.rs` (export) en `compositor.ts` (voorbeeld); de test `parity.spec.ts` vergelijkt elk effect in beide.
+
+**Knippen om woorden heen.** `crates/media/src/speech.rs` bepaalt uit geluid en transcript samen waar echt niemand praat. Gekozen stukken schuiven een klein beetje op, zodat het eerste en laatste woord heel blijven. Stukken die op elkaar aansluiten blijven één clip, en een pauze gaat er alleen uit als dat genoeg tijd scheelt.
+
+**Eerst het einde, dan de lengte.** Een gewenste lengte is een richtlijn. Cutline zoekt zelf mogelijke eindes (een afscheid, een conclusie, het laatste sterke moment) en geeft die mee aan het model, dat het einde als eerste kiest. De controle achteraf meldt het als een video midden in een zin stopt.
+
 **SQLite in plaats van PostgreSQL.** Cutline is een programma dat je installeert. Een aparte databaseserver zou dat onnodig ingewikkeld maken. SQLite zit in het programma. De keerzijde: één serverproces per database. Voor een editor en voor een server met een klein team is dat ruim genoeg.
 
 **Export in stukken.** Een video wordt in delen van acht seconden gemaakt. Die delen lopen parallel, en na een onderbreking gaat de export verder bij het eerste ontbrekende deel.

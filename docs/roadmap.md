@@ -4,9 +4,9 @@ Status van de vier fasen, en wat er bewust nog niet in zit.
 
 ## Wat er is
 
-**Fase 1, fundament.** Projecten, import (video, audio, afbeeldingen), realtime voorbeeld, tijdlijn met meerdere tracks, knippen, trimmen, splitsen, samenvoegen, slepen met magnetisch uitlijnen, overgangen, tekst, ongedaan maken, versiegeschiedenis, automatisch opslaan, export, REST API.
+**Fase 1, fundament.** Projecten, import (video, audio, afbeeldingen), realtime voorbeeld, tijdlijn met meerdere tracks, knippen, trimmen, splitsen, samenvoegen, slepen met magnetisch uitlijnen, overgangen, effecten en looks, tekst, ongedaan maken, versiegeschiedenis, automatisch opslaan, export, REST API.
 
-**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 24 montagetools, kosten per opdracht, privacy-instellingen.
+**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 26 montagetools, kosten per opdracht, privacy-instellingen.
 
 **Fase 3, professioneel.** Keyframes met verloop, kleurcorrectie en looks, vervaging en vignet, mixer met solo en meters, ruisonderdrukking en stemverbetering, voorbeeldversies van grote bestanden, hardwarematige codering met terugval op de processor.
 

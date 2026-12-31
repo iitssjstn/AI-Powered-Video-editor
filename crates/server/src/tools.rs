@@ -1782,6 +1782,8 @@ impl Ctx {
         };
         let tl = self.timeline().await?;
         let total = tl.duration();
+        // Spread further apart in a long video, where constant effects become tiring.
+        let gap = gap.max(total / 100.0);
         let catalog = projects::catalog(self.app(), &self.project).await?;
         // Loud moments first, then cuts, never too close together.
         let mut moments: Vec<(f64, f64)> = vec![];
@@ -1818,8 +1820,23 @@ impl Ctx {
                 end: Some((t + seconds).min(total)),
             })
             .collect();
-        let cuts = track.clips.windows(2).filter(|w| (w[0].end() - w[1].start).abs() < 0.02).map(|w| &w[1]);
-        for (n, clip) in cuts.enumerate().filter(|(n, _)| n % every == 0) {
+        let cuts: Vec<(&Clip, &Clip)> = track
+            .clips
+            .windows(2)
+            .filter(|w| (w[0].end() - w[1].start).abs() < 0.02)
+            .map(|w| (&w[0], &w[1]))
+            .collect();
+        // Where the story moves to another moment. A cut that only took out a pause stays unnoticed.
+        let moves: Vec<_> = cuts
+            .iter()
+            .copied()
+            .filter(|(a, b)| {
+                let (x, y) = (a.source_range().unwrap_or_default().1, b.source_range().unwrap_or_default().0);
+                a.media_id() != b.media_id() || (y - x).abs() > 5.0
+            })
+            .collect();
+        let (cuts, every) = if moves.is_empty() { (cuts, every) } else { (moves, 1) };
+        for (n, (_, clip)) in cuts.into_iter().enumerate().filter(|(n, _)| n % every == 0) {
             let kind = transitions[n / every % transitions.len()];
             let duration = 0.35f64.min(clip.duration / 2.0);
             if duration > 0.1 && clip.transition_in.is_none() {
