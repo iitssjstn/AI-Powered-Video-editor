@@ -515,6 +515,60 @@ async fn autopilot_edits_and_reports_cost() {
 }
 
 #[tokio::test]
+async fn a_whole_edit_takes_two_requests() {
+    let s = Server::new("economical").await;
+    let (id, media) = s.project().await;
+    s.ok("PUT", &format!("/media/{media}/transcript"), transcript()).await;
+    let edit = json!({"segments": [{"media_id": media, "start": 0.0, "end": 7.5}, {"media_id": media, "start": 9.0, "end": 12.0}],
+        "remove_silences": true, "zoom": true, "enhance_audio": true, "width": 360, "height": 640, "captions": "karaoke", "target_seconds": 9});
+    let (url, seen) = model(vec![tool("edit_video", edit), text("Klaar.")]).await;
+    s.use_model(&url).await;
+    let t = s
+        .ok("POST", "/ai/tasks", json!({"project_id": id, "prompt": "Maak een verticale samenvatting"}))
+        .await;
+    let done = s.wait(&t).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    let first = seen[0]["messages"][1]["content"].as_str().unwrap();
+    for known in ["Hallo allemaal", "Scenes (", "silences", "<timeline>"] {
+        assert!(first.contains(known), "'{known}' is in the first message: {first}");
+    }
+    let result =
+        seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(!result.contains("Overgeslagen"), "{result}");
+    let p = s.get(&format!("/projects/{id}")).await;
+    assert!((p["duration"].as_f64().unwrap() - 8.7).abs() < 0.4, "{}", p["duration"]);
+    assert_eq!(p["timeline"]["settings"]["height"], 640);
+    let tracks = p["timeline"]["tracks"].as_array().unwrap();
+    let on = |kind: &str| {
+        tracks
+            .iter()
+            .filter(|t| t["kind"] == kind)
+            .flat_map(|t| t["clips"].as_array().unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    let (video, audio) = (on("video"), on("audio"));
+    assert_eq!((video.len(), audio.len()), (3, 3), "every picture has its own sound clip");
+    assert!(audio
+        .iter()
+        .all(|c| c["audio"]["processing"]["voice_enhance"] == true
+            && video.iter().any(|v| v["link"] == c["link"])));
+    assert!(!on("subtitle").is_empty());
+    // Every step is a version of its own, so the interface can show them one by one.
+    let labels: Vec<String> = s
+        .get(&format!("/projects/{id}/revisions"))
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["actor"] == "ai")
+        .map(|r| r["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels.len(), 6, "{labels:?}");
+}
+
+#[tokio::test]
 async fn assisted_mode_waits_for_approval() {
     let s = Server::new("assisted").await;
     let (id, _) = s.project().await;

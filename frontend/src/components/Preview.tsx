@@ -3,11 +3,11 @@ import { useEffect, useRef } from "react";
 import { player } from "../engine/player";
 import { durationOf } from "../engine/eval";
 import { timecode } from "../lib/format";
-import { jumpCut, stepFrame, useStore } from "../store";
+import { jumpCut, stepFrame, togglePlay, useStore } from "../store";
 
 function Time() {
   const time = useStore((s) => s.time);
-  const tl = useStore((s) => s.project!.timeline);
+  const tl = useStore((s) => s.live?.timeline ?? s.project!.timeline);
   return (
     <span className="font-mono text-[13px]">
       {timecode(time, tl.settings)} <span className="text-dim">/ {timecode(durationOf(tl), tl.settings)}</span>
@@ -43,7 +43,7 @@ function Meter() {
 export function Preview() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const playing = useStore((s) => s.playing);
-  const { width, height } = useStore((s) => s.project!.timeline.settings);
+  const { width, height } = useStore((s) => (s.live?.timeline ?? s.project!.timeline).settings);
   useEffect(() => {
     player.attach(canvas.current!);
     return () => player.detach();
@@ -67,7 +67,7 @@ export function Preview() {
           <button className="tool" title="Eén frame terug" onClick={() => stepFrame(-1)}>
             <SkipBack size={15} />
           </button>
-          <button className="inline-flex size-10 items-center justify-center rounded-full bg-ink text-bg" title="Afspelen (spatie)" aria-label={playing ? "Pauzeren" : "Afspelen"} onClick={() => player.toggle()}>
+          <button className="inline-flex size-10 items-center justify-center rounded-full bg-ink text-bg" title="Afspelen (spatie)" aria-label={playing ? "Pauzeren" : "Afspelen"} onClick={() => void togglePlay()}>
             {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="ml-0.5" />}
           </button>
           <button className="tool" title="Eén frame vooruit" onClick={() => stepFrame(1)}>

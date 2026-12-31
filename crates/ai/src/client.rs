@@ -328,6 +328,12 @@ impl Client {
             calls.push(ToolCall { id, name: str(&c["function"]["name"]), input });
         }
         let mut native = msg.clone();
+        if let Some(m) = native.as_object_mut() {
+            // Only what a request may contain; some servers refuse empty or unknown fields.
+            const KNOWN: [&str; 5] =
+                ["content", "tool_calls", "reasoning", "reasoning_content", "reasoning_details"];
+            m.retain(|k, v| KNOWN.contains(&k.as_str()) && !v.is_null());
+        }
         native["role"] = json!("assistant");
         if native["content"].is_null() {
             native["content"] = json!("");

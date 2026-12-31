@@ -160,6 +160,11 @@ function ClipInspector({ clips, track }: { clips: Clip[]; track: Track }) {
   const info = c.type === "media" ? media.find((m) => m.id === c.media_id)?.probe.info : undefined;
   const visual = track.kind !== "audio";
   const sound = !!info?.has_audio;
+  // The sound of a picture usually is a linked clip on an audio track; change it there.
+  const all = useStore((s) => s.project!.timeline.tracks);
+  const voices = clips.map((x) => all.filter((t) => t.kind === "audio").flatMap((t) => t.clips).find((y) => x.link && y.link === x.link) ?? x);
+  const voice = voices[0];
+  const setSound = (audio: object) => void patchAll(voices, { audio });
   const tf = clip.transform;
   const set = (patch: object) => void patchAll(clips, patch);
   const text = clips.every((x) => x.content.type === "text") && c.type === "text" ? c : null;
@@ -331,19 +336,19 @@ function ClipInspector({ clips, track }: { clips: Clip[]; track: Track }) {
       {sound && (
         <Section title="Geluid" open={track.kind === "audio"}>
           <label className="flex items-center gap-1.5 text-xs">
-            <input type="checkbox" checked={clip.audio.muted} onChange={(e) => set({ audio: { muted: e.target.checked } })} /> Dempen
+            <input type="checkbox" checked={voice.audio.muted} onChange={(e) => setSound({ muted: e.target.checked })} /> Dempen
           </label>
-          <Animated clips={clips} name="volume_db" label="Volume (dB)" min={-60} max={24} step={0.5} neutral={0} />
-          <Animated clips={clips} name="pan" label="Balans" min={-1} max={1} step={0.02} neutral={0} />
-          <Slider label="Infaden" unit="s" value={clip.audio.fade_in} min={0} max={Math.min(10, clip.duration)} step={0.05} neutral={0} onSave={(v) => set({ audio: { fade_in: v } })} />
-          <Slider label="Uitfaden" unit="s" value={clip.audio.fade_out} min={0} max={Math.min(10, clip.duration)} step={0.05} neutral={0} onSave={(v) => set({ audio: { fade_out: v } })} />
-          <Slider label="Ruis weg" value={clip.audio.processing.denoise} min={0} max={1} step={0.05} neutral={0} onSave={(v) => set({ audio: { processing: { denoise: v } } })} />
+          <Animated clips={voices} name="volume_db" label="Volume (dB)" min={-60} max={24} step={0.5} neutral={0} />
+          <Animated clips={voices} name="pan" label="Balans" min={-1} max={1} step={0.02} neutral={0} />
+          <Slider label="Infaden" unit="s" value={voice.audio.fade_in} min={0} max={Math.min(10, voice.duration)} step={0.05} neutral={0} onSave={(v) => setSound({ fade_in: v })} />
+          <Slider label="Uitfaden" unit="s" value={voice.audio.fade_out} min={0} max={Math.min(10, voice.duration)} step={0.05} neutral={0} onSave={(v) => setSound({ fade_out: v })} />
+          <Slider label="Ruis weg" value={voice.audio.processing.denoise} min={0} max={1} step={0.05} neutral={0} onSave={(v) => setSound({ processing: { denoise: v } })} />
           <div className="flex gap-4 text-xs">
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={clip.audio.processing.voice_enhance} onChange={(e) => set({ audio: { processing: { voice_enhance: e.target.checked } } })} /> Stem verbeteren
+              <input type="checkbox" checked={voice.audio.processing.voice_enhance} onChange={(e) => setSound({ processing: { voice_enhance: e.target.checked } })} /> Stem verbeteren
             </label>
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={clip.audio.processing.normalize} onChange={(e) => set({ audio: { processing: { normalize: e.target.checked } } })} /> Gelijk volume
+              <input type="checkbox" checked={voice.audio.processing.normalize} onChange={(e) => setSound({ processing: { normalize: e.target.checked } })} /> Gelijk volume
             </label>
           </div>
         </Section>

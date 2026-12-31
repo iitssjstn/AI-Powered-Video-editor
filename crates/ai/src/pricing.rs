@@ -21,7 +21,8 @@ pub fn known(kind: ProviderKind, model: &str) -> Option<Price> {
         ProviderKind::Anthropic => {
             CLAUDE.iter().find(|p| p.0 == model).map(|p| Price { input: p.1, output: p.2, cached: Some(p.3) })
         }
-        ProviderKind::Ollama | ProviderKind::LmStudio => {
+        // Local models, and Nvidia's hosted models, which are free to try within a rate limit.
+        ProviderKind::Ollama | ProviderKind::LmStudio | ProviderKind::Nvidia => {
             Some(Price { input: 0.0, output: 0.0, cached: None })
         }
         _ => None,

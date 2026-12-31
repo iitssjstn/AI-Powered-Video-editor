@@ -32,6 +32,21 @@ pub fn audible_clips<'a>(tl: &'a Timeline, media: &'a Catalog) -> impl Iterator<
         .map(|(_, c)| c)
 }
 
+/// Clips that carry the spoken story: sound on video tracks, or sound that belongs to a picture.
+/// Music on its own audio track is left out, unless there is nothing else.
+pub fn voice_clips<'a>(tl: &'a Timeline, media: &'a Catalog) -> Vec<&'a Clip> {
+    let on_video: Vec<&str> =
+        tl.clips().filter(|(t, _)| t.kind == TrackKind::Video).map(|(_, c)| c.id.as_str()).collect();
+    let all: Vec<&Clip> = audible_clips(tl, media).collect();
+    let voice: Vec<&Clip> =
+        all.iter().copied().filter(|c| c.link.is_some() || on_video.contains(&c.id.as_str())).collect();
+    if voice.is_empty() {
+        all
+    } else {
+        voice
+    }
+}
+
 /// Parts of a source range that are visible/audible in `clip`, in timeline seconds.
 pub fn source_to_timeline(clip: &Clip, start: f64, end: f64) -> Option<TimeRange> {
     let (a, b) = clip.source_range()?;
@@ -65,7 +80,11 @@ pub fn captions_from_transcripts(
         }
     }
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
-    group_words(&words, opts)
+    let mut cues = group_words(&words, opts);
+    // The extra reading time of the last caption must not make the video longer.
+    let end = audible_clips(tl, media).map(Clip::end).fold(0.0, f64::max);
+    cues.iter_mut().for_each(|c| c.end = c.end.min(end));
+    cues
 }
 
 pub fn group_words(words: &[Word], opts: &CaptionOptions) -> Vec<Cue> {

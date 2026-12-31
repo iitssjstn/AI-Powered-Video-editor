@@ -125,6 +125,7 @@ fn add(id: &str, from: f64, to: f64) -> Command {
         source_out: Some(to),
         mode: PlaceMode::Overwrite,
         id: Some(id.into()),
+        separate_audio: Some(false),
     }
 }
 
@@ -275,6 +276,7 @@ fn audio_gain_fades_and_placement() {
             source_out: Some(4.0),
             mode: PlaceMode::Overwrite,
             id: Some("t".into()),
+            separate_audio: Some(false),
         },
         Command::UpdateClips {
             clip_ids: vec!["t".into()],

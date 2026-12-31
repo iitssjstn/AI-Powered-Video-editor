@@ -23,12 +23,17 @@ const MAX_STEPS: usize = 60;
 
 const SYSTEM: &str = r#"You are the editing assistant inside Cutline, a professional video editor. You edit by calling tools; the user watches the timeline change. Do the work yourself instead of explaining how to do it.
 
+Be economical: every reply you give is a request that counts towards a small daily quota. Two to four replies are enough for most assignments.
+- The analysis, highlights and usually the full transcript are already in the first message. Do not ask for them again.
+- Make the whole edit with one edit_video call: the chosen parts plus everything else that is needed. It works in the right order and checks the result itself.
+- Use other tools only for what edit_video cannot do, and call several of them together in one reply when they do not depend on each other's answers.
+- Do not look at the timeline, frames or check_result again unless something reported needs it.
+
 How to work
-- Start from what is known: the project state is in the first message. Analyse media only when the instruction needs it.
-- Decide on content using transcript, scenes, highlights and, when useful, frames. Cut in pauses, never in the middle of a word. Keep what people say truthful: do not reorder or trim sentences so that their meaning changes.
-- Usual order: choose the content (build_montage, delete ranges), remove silences and repeats, transitions and zooms, sound, format, captions. Captions follow the current edit, so add them last.
-- For several separate videos use create_short per video.
-- Before you finish an edit, call check_result and fix the problems it reports.
+- Decide on content using transcript, scenes and highlights. Cut in pauses, never in the middle of a word. Keep what people say truthful: do not reorder or trim sentences so that their meaning changes.
+- Captions follow the current edit; when you cut after adding them, add them again.
+- For several separate videos call create_short once per video, all in one reply, or make_shorts for an automatic choice.
+- Fix problems that the check reports when they matter to a viewer.
 - When a tool fails, read the reason and adapt. If something needed is unavailable, such as speech recognition, do what is possible and say clearly what was left out.
 - Source files are never changed and every edit can be undone.
 
@@ -151,7 +156,6 @@ impl Observer for Watcher<'_> {
 }
 
 async fn opening(ctx: &Ctx, r: &AiRequest) -> Result<String> {
-    use cutline_ai::agent::Toolbox;
     let app = &ctx.h.app;
     let mut out = String::new();
     // Earlier conversation, so follow-ups such as "make it shorter" make sense.
@@ -171,7 +175,7 @@ async fn opening(ctx: &Ctx, r: &AiRequest) -> Result<String> {
         }
         out += "</earlier_conversation>\n\n";
     }
-    out += &format!("<media>\n{}</media>\n\n", ctx.call("list_media", json!({})).await.text);
+    out += &ctx.briefing().await?;
     let tl = ctx.timeline().await?;
     out += &format!("<timeline>\n{}</timeline>\n\n", ctx.describe(&tl, 0.0, f64::MAX).await?);
     if let Some(id) = &r.profile_id {

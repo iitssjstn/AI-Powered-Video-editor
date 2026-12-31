@@ -107,6 +107,10 @@ pub struct Clip {
     pub start: f64,
     pub duration: f64,
     pub content: Content,
+    /// Clips with the same link belong together, such as a picture and its sound. They are cut,
+    /// moved, trimmed and removed as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default)]
     pub transform: Transform,
     #[serde(default)]
@@ -458,6 +462,7 @@ impl Clip {
             start,
             duration,
             content,
+            link: None,
             transform: Transform::default(),
             color: ColorAdjust::default(),
             effects: Effects::default(),

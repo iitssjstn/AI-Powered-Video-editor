@@ -93,6 +93,8 @@ export interface Clip {
   start: number;
   duration: number;
   content: Content;
+  /** Clips with the same link belong together, such as a picture and its sound. */
+  link?: string;
   transform: Transform;
   color: ColorAdjust;
   effects: Effects;

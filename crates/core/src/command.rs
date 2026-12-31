@@ -1,6 +1,7 @@
 use crate::{invalid, model::*, validate::validate, EditError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -61,7 +62,8 @@ pub enum Command {
         index: usize,
     },
     /// Place part of a source file on a track. `start` defaults to the end of the track,
-    /// `source_out` to the end of the source (5 seconds for images).
+    /// `source_out` to the end of the source (5 seconds for images). On a video track the sound
+    /// becomes a linked clip on an audio track, unless `separate_audio` is false.
     AddMedia {
         track_id: String,
         media_id: Uuid,
@@ -72,6 +74,7 @@ pub enum Command {
         #[serde(default)]
         mode: PlaceMode,
         id: Option<String>,
+        separate_audio: Option<bool>,
     },
     /// Place a complete clip object (text, solid or media).
     AddClip {
@@ -135,10 +138,15 @@ pub enum Command {
         clip_id: String,
         transition: Option<Transition>,
     },
-    /// Move a video clip's sound to its own clip on an audio track.
+    /// Move a video clip's sound to its own, linked clip on an audio track.
     DetachAudio {
         clip_id: String,
         track_id: Option<String>,
+    },
+    /// Link clips so they are edited as one, or unlink them.
+    SetLink {
+        clip_ids: Vec<String>,
+        linked: bool,
     },
     /// Delete time ranges from all unlocked tracks (or `track_ids`). With `ripple` the rest
     /// moves left to close the gaps, keeping tracks in sync.
@@ -233,6 +241,11 @@ fn track_mut<'a>(tl: &'a mut Timeline, id: &str) -> Result<&'a mut Track, EditEr
     Ok(t)
 }
 
+fn track_index(tl: &mut Timeline, id: &str) -> Result<usize, EditError> {
+    track_mut(tl, id)?;
+    Ok(tl.tracks.iter().position(|t| t.id == id).unwrap_or_default())
+}
+
 fn locate(tl: &Timeline, clip_id: &str) -> Result<(usize, usize), EditError> {
     let (t, c) = tl.find_clip(clip_id).ok_or_else(|| EditError::NotFound("clip", clip_id.into()))?;
     if tl.tracks[t].locked {
@@ -241,11 +254,54 @@ fn locate(tl: &Timeline, clip_id: &str) -> Result<(usize, usize), EditError> {
     Ok((t, c))
 }
 
-/// Remove [start, end) from a track, trimming and splitting what overlaps.
-fn carve(track: &mut Track, start: f64, end: f64, eps: f64) {
+type Links = HashSet<String>;
+
+fn links(tl: &Timeline) -> Links {
+    tl.clips().filter_map(|(_, c)| c.link.clone()).collect()
+}
+
+/// Link for the part of a clip after a cut at `at`. Both clips of a pair get the same answer, so
+/// the parts on either side of the cut stay paired with each other. `used` are the links from
+/// before the command.
+fn relink(used: &Links, link: &Option<String>, at: f64) -> Option<String> {
+    let mut new = derived_id("l", &format!("{}/{at:.4}", link.as_ref()?));
+    while used.contains(&new) {
+        new = derived_id("l", &format!("{new}'"));
+    }
+    Some(new)
+}
+
+/// The given clips and everything linked to them, without clips on locked tracks.
+fn with_linked(tl: &Timeline, ids: &[String]) -> Vec<String> {
+    let links: Links =
+        tl.clips().filter(|(_, c)| ids.contains(&c.id)).filter_map(|(_, c)| c.link.clone()).collect();
+    tl.clips()
+        .filter(|(t, c)| {
+            ids.contains(&c.id) || (!t.locked && c.link.as_ref().is_some_and(|l| links.contains(l)))
+        })
+        .map(|(_, c)| c.id.clone())
+        .collect()
+}
+
+/// Sound that belongs to a picture: audio clips linked to clip `id` on a video track.
+fn sound_of(tl: &Timeline, id: &str) -> Vec<String> {
+    let on = |kind: TrackKind| tl.clips().filter(move |(t, _)| t.kind == kind);
+    let Some(link) = on(TrackKind::Video).find(|(_, c)| c.id == id).and_then(|(_, c)| c.link.clone()) else {
+        return vec![];
+    };
+    on(TrackKind::Audio)
+        .filter(|(t, c)| !t.locked && c.link.as_ref() == Some(&link))
+        .map(|(_, c)| c.id.clone())
+        .collect()
+}
+
+/// Remove [start, end) from a track, trimming and splitting what overlaps. With `only`, clips
+/// with other links are left alone.
+fn carve(track: &mut Track, start: f64, end: f64, eps: f64, used: &Links, only: Option<&Links>) {
     let mut out = Vec::with_capacity(track.clips.len() + 1);
     for clip in track.clips.drain(..) {
-        if clip.end() <= start + eps || clip.start >= end - eps {
+        let spared = only.is_some_and(|o| clip.link.as_ref().is_none_or(|l| !o.contains(l)));
+        if spared || clip.end() <= start + eps || clip.start >= end - eps {
             out.push(clip);
             continue;
         }
@@ -255,6 +311,7 @@ fn carve(track: &mut Track, start: f64, end: f64, eps: f64) {
         }
         if clip.end() > end + eps {
             let mut right = clip.slice(end - clip.start, clip.duration);
+            right.link = relink(used, &clip.link, end);
             if keep_left {
                 right.id = derived_id("c", &format!("{}/{end:.4}", right.id));
             }
@@ -262,6 +319,35 @@ fn carve(track: &mut Track, start: f64, end: f64, eps: f64) {
         }
     }
     track.clips = out;
+}
+
+/// Make room on track `ti`; what is linked to the clips there goes with them.
+fn clear(tl: &mut Timeline, ti: usize, start: f64, end: f64, eps: f64) {
+    let used = links(tl);
+    let hit: Links = tl.tracks[ti]
+        .clips
+        .iter()
+        .filter(|c| c.end() > start + eps && c.start < end - eps)
+        .filter_map(|c| c.link.clone())
+        .collect();
+    for (i, track) in tl.tracks.iter_mut().enumerate().filter(|(i, t)| *i == ti || !t.locked) {
+        carve(track, start, end, eps, &used, (i != ti).then_some(&hit));
+    }
+}
+
+/// Move everything on track `ti` from `from` onwards, with what is linked to it.
+fn ripple(tl: &mut Timeline, ti: usize, from: f64, delta: f64, eps: f64) {
+    let hit: Links =
+        tl.tracks[ti].clips.iter().filter(|c| c.start >= from - eps).filter_map(|c| c.link.clone()).collect();
+    for (i, track) in tl.tracks.iter_mut().enumerate().filter(|(i, t)| *i == ti || !t.locked) {
+        for c in &mut track.clips {
+            if (i == ti && c.start >= from - eps)
+                || (i != ti && c.link.as_ref().is_some_and(|l| hit.contains(l)))
+            {
+                c.start = (c.start + delta).max(0.0);
+            }
+        }
+    }
 }
 
 fn shift_after(track: &mut Track, from: f64, delta: f64, eps: f64) {
@@ -272,28 +358,188 @@ fn shift_after(track: &mut Track, from: f64, delta: f64, eps: f64) {
     }
 }
 
-fn place(track: &mut Track, clip: Clip, mode: PlaceMode, eps: f64) {
+fn place(tl: &mut Timeline, ti: usize, clip: Clip, mode: PlaceMode, eps: f64) {
     match mode {
-        PlaceMode::Overwrite => carve(track, clip.start, clip.end(), eps),
+        PlaceMode::Overwrite => clear(tl, ti, clip.start, clip.end(), eps),
         PlaceMode::Insert => {
-            if let Some(i) =
-                track.clips.iter().position(|c| c.start < clip.start - eps && c.end() > clip.start + eps)
-            {
-                split_at(track, i, clip.start);
+            let under = |c: &&Clip| c.start < clip.start - eps && c.end() > clip.start + eps;
+            if let Some(id) = tl.tracks[ti].clips.iter().find(under).map(|c| c.id.clone()) {
+                split(tl, clip.start, Some(&with_linked(tl, &[id])), eps);
             }
-            shift_after(track, clip.start, clip.duration, eps);
+            ripple(tl, ti, clip.start, clip.duration, eps);
         }
     }
-    track.clips.push(clip);
+    tl.tracks[ti].clips.push(clip);
 }
 
-fn split_at(track: &mut Track, i: usize, time: f64) {
-    let clip = track.clips[i].clone();
-    let at = time - clip.start;
-    let mut right = clip.slice(at, clip.duration);
-    right.id = derived_id("c", &format!("{}/{time:.4}", right.id));
-    track.clips[i] = clip.slice(0.0, at);
-    track.clips.insert(i + 1, right);
+fn is_free(track: &Track, clip: &Clip, eps: f64) -> bool {
+    track.clips.iter().all(|c| c.end() <= clip.start + eps || c.start >= clip.end() - eps)
+}
+
+/// Put sound on its preferred audio track, or on another one when something else is there.
+/// Nothing is overwritten.
+fn seat(tl: &mut Timeline, clip: Clip, preferred: Option<&str>, eps: f64) {
+    let fits = |t: &Track| t.kind == TrackKind::Audio && !t.locked && is_free(t, &clip, eps);
+    let found = tl
+        .tracks
+        .iter()
+        .position(|t| Some(t.id.as_str()) == preferred && fits(t))
+        .or_else(|| tl.tracks.iter().position(fits));
+    let ti = found.unwrap_or_else(|| {
+        let n = tl.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count() + 1;
+        let mut t = Track::new(TrackKind::Audio, format!("Audio {n}"));
+        t.id = derived_id("t", &format!("audio{n}"));
+        while tl.tracks.iter().any(|x| x.id == t.id) {
+            t.id = derived_id("t", &format!("{}'", t.id));
+        }
+        tl.tracks.push(t);
+        tl.tracks.len() - 1
+    });
+    tl.tracks[ti].clips.push(clip);
+}
+
+/// After a ripple, linked sound can end up on top of something that did not move, such as music.
+/// That sound moves to another audio track.
+fn settle(tl: &mut Timeline, eps: f64) {
+    for ti in 0..tl.tracks.len() {
+        if tl.tracks[ti].kind != TrackKind::Audio || tl.tracks[ti].locked {
+            continue;
+        }
+        let mut clips = std::mem::take(&mut tl.tracks[ti].clips);
+        // What is not linked keeps its place.
+        clips.sort_by(|a, b| a.link.is_some().cmp(&b.link.is_some()).then(a.start.total_cmp(&b.start)));
+        let mut displaced = vec![];
+        for c in clips {
+            if c.link.is_some() && !is_free(&tl.tracks[ti], &c, eps) {
+                displaced.push(c);
+            } else {
+                tl.tracks[ti].clips.push(c);
+            }
+        }
+        for c in displaced {
+            seat(tl, c, None, eps);
+        }
+    }
+}
+
+/// Put the other members of a group back: pictures overwrite, sound looks for a free place.
+fn place_rest(tl: &mut Timeline, rest: Vec<(String, Clip)>, eps: f64) {
+    for (track_id, clip) in rest {
+        match tl.tracks.iter().position(|t| t.id == track_id) {
+            Some(ti) if tl.tracks[ti].kind != TrackKind::Audio => {
+                place(tl, ti, clip, PlaceMode::Overwrite, eps)
+            }
+            _ => seat(tl, clip, Some(&track_id), eps),
+        }
+    }
+}
+
+/// Take a clip and its linked clips off the timeline: (its track, itself, the others with their
+/// track ids).
+type Group = (usize, Clip, Vec<(String, Clip)>);
+fn lift(tl: &mut Timeline, id: &str) -> Result<Group, EditError> {
+    let (ti, _) = locate(tl, id)?;
+    let ids = with_linked(tl, &[id.to_string()]);
+    let mut main = None;
+    let mut rest = vec![];
+    for (i, track) in tl.tracks.iter_mut().enumerate() {
+        let (out, keep): (Vec<Clip>, Vec<Clip>) = track.clips.drain(..).partition(|c| ids.contains(&c.id));
+        track.clips = keep;
+        for c in out {
+            if i == ti && c.id == id {
+                main = Some(c);
+            } else {
+                rest.push((track.id.clone(), c));
+            }
+        }
+    }
+    Ok((ti, main.ok_or_else(|| EditError::NotFound("clip", id.into()))?, rest))
+}
+
+/// Cut the clips under `time` on all unlocked tracks, or only those in `ids`. Returns how many.
+fn split(tl: &mut Timeline, time: f64, ids: Option<&[String]>, eps: f64) -> usize {
+    let used = links(tl);
+    let mut cut = 0;
+    for track in tl.tracks.iter_mut().filter(|t| !t.locked) {
+        let hit = track.clips.iter().position(|c| {
+            c.start < time - eps && c.end() > time + eps && ids.is_none_or(|ids| ids.contains(&c.id))
+        });
+        let Some(i) = hit else { continue };
+        let clip = track.clips[i].clone();
+        let at = time - clip.start;
+        let mut right = clip.slice(at, clip.duration);
+        right.id = derived_id("c", &format!("{}/{time:.4}", right.id));
+        right.link = relink(&used, &clip.link, time);
+        track.clips[i] = clip.slice(0.0, at);
+        track.clips.insert(i + 1, right);
+        cut += 1;
+    }
+    cut
+}
+
+/// Give the sound of a video clip its own clip on an audio track, linked to the picture.
+fn separate(tl: &mut Timeline, id: &str, preferred: Option<&str>, eps: f64) -> Result<(), EditError> {
+    let (t, c) = locate(tl, id)?;
+    let used = links(tl);
+    let clip = &mut tl.tracks[t].clips[c];
+    let link = clip.link.clone().or_else(|| relink(&used, &Some(clip.id.clone()), 0.0));
+    clip.link = link.clone();
+    let mut sound = Clip::new(clip.content.clone(), clip.start, clip.duration);
+    sound.id = derived_id("c", &format!("{}/audio", clip.id));
+    sound.name = clip.name.clone();
+    sound.link = link;
+    sound.audio = clip.audio.clone();
+    sound.transition_in = clip.transition_in.as_ref().map(sound_transition);
+    for p in ["volume_db", "pan"] {
+        if let Some(k) = clip.keyframes.remove(p) {
+            sound.keyframes.insert(p.into(), k);
+        }
+    }
+    clip.audio = ClipAudio { muted: true, ..Default::default() };
+    seat(tl, sound, preferred, eps);
+    Ok(())
+}
+
+/// Under every kind of picture transition the sound fades over.
+fn sound_transition(t: &Transition) -> Transition {
+    Transition { kind: TransitionKind::Crossfade, duration: t.duration }
+}
+
+/// Join clips `first..first + n` of a track when they continue each other in the same source.
+fn join(clips: &mut Vec<Clip>, first: usize, n: usize, half_frame: f64) -> bool {
+    let continues = |a: &Clip, b: &Clip| match (&a.content, &b.content) {
+        (
+            Content::Media { media_id: m1, source_in: s1, speed: v1 },
+            Content::Media { media_id: m2, source_in: s2, speed: v2 },
+        ) => {
+            m1 == m2
+                && v1 == v2
+                && (s1 + a.duration * v1 - s2).abs() < half_frame * v1 + 1e-3
+                && (a.end() - b.start).abs() <= half_frame
+        }
+        _ => false,
+    };
+    if !clips[first..first + n].windows(2).all(|w| continues(&w[0], &w[1])) {
+        return false;
+    }
+    for _ in 1..n {
+        let b = clips.remove(first + 1);
+        let a = &mut clips[first];
+        let offset = a.duration;
+        a.duration += b.duration;
+        a.audio.fade_out = b.audio.fade_out;
+        a.effects.fade_out = b.effects.fade_out;
+        for (k, keys) in b.keyframes {
+            let list = a.keyframes.entry(k).or_default();
+            for mut key in keys {
+                key.time += offset;
+                if list.last().is_none_or(|l| l.time < key.time - 1e-6) {
+                    list.push(key);
+                }
+            }
+        }
+    }
+    true
 }
 
 fn deep_merge(base: &mut serde_json::Value, patch: serde_json::Value) {
@@ -358,7 +604,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             let t = tl.tracks.remove(i);
             tl.tracks.insert(index.min(tl.tracks.len()), t);
         }
-        Command::AddMedia { track_id, media_id, start, source_in, source_out, mode, id } => {
+        Command::AddMedia { track_id, media_id, start, source_in, source_out, mode, id, separate_audio } => {
             let info =
                 media.get(&media_id).ok_or_else(|| EditError::NotFound("bestand", media_id.to_string()))?;
             let out = match (source_out, info.kind) {
@@ -377,149 +623,194 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             let mut clip = Clip::new(content, at, settings.seconds(frames));
             clip.id = id
                 .unwrap_or_else(|| derived_id("c", &format!("{}{media_id}{source_in:.4}{at:.4}", track.id)));
-            place(track, clip, mode, half_frame);
+            let split_sound =
+                track.kind == TrackKind::Video && info.has_audio && separate_audio.unwrap_or(true);
+            let id = clip.id.clone();
+            let ti = track_index(tl, &track_id)?;
+            place(tl, ti, clip, mode, half_frame);
+            if split_sound {
+                separate(tl, &id, None, half_frame)?;
+            }
+            settle(tl, half_frame);
         }
         Command::AddClip { track_id, clip, mode } => {
             let mut clip = *clip;
             clip.start = settings.snap(clip.start);
             clip.duration = settings.snap(clip.duration);
-            place(track_mut(tl, &track_id)?, clip, mode, half_frame);
+            let audible = clip.media_id().and_then(|m| media.get(&m)).is_some_and(|m| m.has_audio);
+            let ti = track_index(tl, &track_id)?;
+            let split_sound =
+                tl.tracks[ti].kind == TrackKind::Video && audible && !clip.audio.muted && clip.link.is_none();
+            let id = clip.id.clone();
+            place(tl, ti, clip, mode, half_frame);
+            if split_sound {
+                separate(tl, &id, None, half_frame)?;
+            }
+            settle(tl, half_frame);
         }
-        Command::RemoveClips { clip_ids, ripple } => {
+        Command::RemoveClips { clip_ids, ripple: close } => {
+            for id in &clip_ids {
+                locate(tl, id)?;
+            }
             for id in clip_ids {
-                let (t, c) = locate(tl, &id)?;
-                let clip = tl.tracks[t].clips.remove(c);
-                if ripple {
-                    shift_after(&mut tl.tracks[t], clip.end(), -clip.duration, half_frame);
+                // Already gone when it was linked to an earlier one in the list.
+                if tl.find_clip(&id).is_none() {
+                    continue;
+                }
+                let (ti, clip, _) = lift(tl, &id)?;
+                if close {
+                    ripple(tl, ti, clip.end(), -clip.duration, half_frame);
                 }
             }
+            settle(tl, half_frame);
         }
         Command::MoveClip { clip_id, track_id, start, mode } => {
-            let (t, c) = locate(tl, &clip_id)?;
-            let target = track_id.unwrap_or_else(|| tl.tracks[t].id.clone());
-            track_mut(tl, &target)?;
-            let mut clip = tl.tracks[t].clips.remove(c);
-            clip.start = settings.snap(start.max(0.0));
-            place(track_mut(tl, &target)?, clip, mode, half_frame);
+            if let Some(t) = &track_id {
+                track_mut(tl, t)?;
+            }
+            let (from, mut clip, mut rest) = lift(tl, &clip_id)?;
+            let earliest = rest.iter().map(|r| r.1.start).fold(clip.start, f64::min);
+            let delta = (settings.snap(start.max(0.0)) - clip.start).max(-earliest);
+            clip.start += delta;
+            rest.iter_mut().for_each(|r| r.1.start += delta);
+            let ti = match track_id {
+                Some(t) => track_index(tl, &t)?,
+                None => from,
+            };
+            place(tl, ti, clip, mode, half_frame);
+            place_rest(tl, rest, half_frame);
+            settle(tl, half_frame);
         }
-        Command::TrimClip { clip_id, start, end, ripple } => {
-            let (t, c) = locate(tl, &clip_id)?;
-            let track = &mut tl.tracks[t];
-            let old = track.clips[c].clone();
+        Command::TrimClip { clip_id, start, end, ripple: close } => {
+            let (ti, old, rest) = lift(tl, &clip_id)?;
             let start = settings.snap(start.unwrap_or(old.start));
             let end = settings.snap(end.unwrap_or(old.end()));
-            if end - start < half_frame {
-                return invalid("zo blijft er niets van de clip over");
-            }
-            let mut new = old.slice(start - old.start, end - old.start);
-            if matches!(new.content, Content::Media { source_in, .. } if source_in < -1e-6) {
-                return invalid("de bron begint later dan dit punt");
-            }
-            if let Content::Media { source_in, .. } = &mut new.content {
-                *source_in = source_in.max(0.0);
-            }
-            track.clips.remove(c);
-            if ripple {
-                let delta = new.duration - old.duration;
-                shift_after(track, old.end(), delta, half_frame);
-                new.start = old.start;
-                track.clips.push(new);
+            // Linked clips follow at the edges they have in common.
+            let near = |a: f64, b: f64| (a - b).abs() <= half_frame;
+            let trim = |c: &Clip| -> Result<Clip, EditError> {
+                let from = if near(c.start, old.start) { start } else { c.start };
+                let to = if near(c.end(), old.end()) { end } else { c.end() };
+                if to - from < half_frame {
+                    return invalid("zo blijft er niets van de clip over");
+                }
+                let mut new = c.slice(from - c.start, to - c.start);
+                if let Content::Media { source_in, .. } = &mut new.content {
+                    if *source_in < -1e-6 {
+                        return invalid("de bron begint later dan dit punt");
+                    }
+                    *source_in = source_in.max(0.0);
+                }
+                Ok(new)
+            };
+            let mut new = trim(&old)?;
+            let mut rest =
+                rest.iter().map(|(t, c)| Ok((t.clone(), trim(c)?))).collect::<Result<Vec<_>, EditError>>()?;
+            if close {
+                ripple(tl, ti, old.end(), new.duration - old.duration, half_frame);
+                let back = old.start - new.start;
+                new.start += back;
+                rest.iter_mut().for_each(|r| r.1.start = (r.1.start + back).max(0.0));
+                tl.tracks[ti].clips.push(new);
             } else {
-                place(track, new, PlaceMode::Overwrite, half_frame);
+                place(tl, ti, new, PlaceMode::Overwrite, half_frame);
             }
+            place_rest(tl, rest, half_frame);
+            settle(tl, half_frame);
         }
         Command::Split { time, clip_ids } => {
             let time = settings.snap(time);
-            let mut cut = 0;
-            for track in tl.tracks.iter_mut().filter(|t| !t.locked) {
-                let hit = track.clips.iter().position(|c| {
-                    c.start < time - half_frame
-                        && c.end() > time + half_frame
-                        && clip_ids.as_ref().is_none_or(|ids| ids.contains(&c.id))
-                });
-                if let Some(i) = hit {
-                    split_at(track, i, time);
-                    cut += 1;
-                }
-            }
-            if cut == 0 {
+            let ids = clip_ids.map(|ids| with_linked(tl, &ids));
+            if split(tl, time, ids.as_deref(), half_frame) == 0 {
                 return invalid(format!("op {time:.2} s ligt geen clip om te splitsen"));
             }
         }
         Command::MergeClips { clip_ids } => {
-            if clip_ids.len() < 2 {
-                return invalid("selecteer minstens twee clips om samen te voegen");
-            }
             let mut found = vec![];
             for id in &clip_ids {
                 found.push(locate(tl, id)?);
             }
             found.sort();
-            let ti = found[0].0;
-            if found.windows(2).any(|w| w[1].0 != ti || w[1].1 != w[0].1 + 1) {
-                return invalid("de clips moeten naast elkaar op dezelfde track liggen");
+            found.dedup();
+            // Neighbours per track; a picture and its sound may both be selected.
+            let mut runs: Vec<(usize, usize, usize)> = vec![];
+            for (t, c) in found {
+                match runs.last_mut() {
+                    Some((rt, first, n)) if *rt == t && c == *first + *n => *n += 1,
+                    Some((rt, ..)) if *rt == t => {
+                        return invalid("de clips moeten naast elkaar op dezelfde track liggen")
+                    }
+                    _ => runs.push((t, c, 1)),
+                }
             }
-            let clips = &mut tl.tracks[ti].clips;
-            let first = found[0].1;
-            for _ in 1..found.len() {
-                let b = clips.remove(first + 1);
-                let a = &mut clips[first];
-                let continues = match (&a.content, &b.content) {
-                    (
-                        Content::Media { media_id: m1, source_in: s1, speed: v1 },
-                        Content::Media { media_id: m2, source_in: s2, speed: v2 },
-                    ) => m1 == m2 && v1 == v2 && (s1 + a.duration * v1 - s2).abs() < half_frame * v1 + 1e-3,
-                    _ => false,
-                };
-                if !continues || (a.end() - b.start).abs() > half_frame {
+            if runs.iter().all(|r| r.2 < 2) {
+                return invalid("selecteer minstens twee clips om samen te voegen");
+            }
+            for (t, first, n) in runs.into_iter().filter(|r| r.2 > 1) {
+                let old: Links =
+                    tl.tracks[t].clips[first..first + n].iter().filter_map(|c| c.link.clone()).collect();
+                let link = tl.tracks[t].clips[first].link.clone();
+                if !join(&mut tl.tracks[t].clips, first, n, half_frame) {
                     return invalid("deze clips zijn geen aansluitende delen van hetzelfde bestand");
                 }
-                let offset = a.duration;
-                a.duration += b.duration;
-                a.audio.fade_out = b.audio.fade_out;
-                a.effects.fade_out = b.effects.fade_out;
-                for (k, keys) in b.keyframes {
-                    let list = a.keyframes.entry(k).or_default();
-                    for mut key in keys {
-                        key.time += offset;
-                        if list.last().is_none_or(|l| l.time < key.time - 1e-6) {
-                            list.push(key);
-                        }
+                // The other halves now all belong to the joined clip.
+                for track in tl.tracks.iter_mut().filter(|x| !x.locked) {
+                    let hit = |c: &Clip| c.link.as_ref().is_some_and(|l| old.contains(l));
+                    for c in track.clips.iter_mut().filter(|c| hit(c)) {
+                        c.link = link.clone();
+                    }
+                    let mine: Vec<usize> = (0..track.clips.len())
+                        .filter(|i| track.clips[*i].link == link && link.is_some())
+                        .collect();
+                    if mine.len() > 1 && mine.windows(2).all(|w| w[1] == w[0] + 1) {
+                        join(&mut track.clips, mine[0], mine.len(), half_frame);
                     }
                 }
             }
         }
-        Command::SetSpeed { clip_id, speed, ripple } => {
+        Command::SetSpeed { clip_id, speed, ripple: close } => {
             if !(0.1..=16.0).contains(&speed) {
                 return invalid("de snelheid moet tussen 0,1 en 16 liggen");
             }
-            let (t, c) = locate(tl, &clip_id)?;
-            let track = &mut tl.tracks[t];
-            let mut clip = track.clips[c].clone();
-            let Content::Media { speed: s, .. } = &mut clip.content else {
-                return invalid("alleen video- en audioclips hebben een snelheid");
-            };
-            let ratio = *s / speed;
-            *s = speed;
+            let (ti, mut clip, mut rest) = lift(tl, &clip_id)?;
             let old_end = clip.end();
-            clip.duration =
-                settings.seconds(((clip.duration * ratio) * settings.fps() + 1e-3).floor().max(1.0) as i64);
-            for k in clip.keyframes.values_mut().flatten() {
-                k.time *= ratio;
+            let from = clip.start;
+            for c in std::iter::once(&mut clip).chain(rest.iter_mut().map(|r| &mut r.1)) {
+                let Content::Media { speed: s, .. } = &mut c.content else {
+                    return invalid("alleen video- en audioclips hebben een snelheid");
+                };
+                let ratio = *s / speed;
+                *s = speed;
+                c.start = settings.snap(from + (c.start - from) * ratio).max(0.0);
+                c.duration =
+                    settings.seconds(((c.duration * ratio) * settings.fps() + 1e-3).floor().max(1.0) as i64);
+                for k in c.keyframes.values_mut().flatten() {
+                    k.time *= ratio;
+                }
             }
-            track.clips.remove(c);
-            if ripple {
-                shift_after(track, old_end, clip.end() - old_end, half_frame);
-                track.clips.push(clip);
+            if close {
+                ripple(tl, ti, old_end, clip.end() - old_end, half_frame);
+                tl.tracks[ti].clips.push(clip);
             } else {
-                place(track, clip, PlaceMode::Overwrite, half_frame);
+                place(tl, ti, clip, PlaceMode::Overwrite, half_frame);
             }
+            place_rest(tl, rest, half_frame);
+            settle(tl, half_frame);
         }
         Command::UpdateClips { clip_ids, patch } => {
             for id in clip_ids {
-                let (t, c) = locate(tl, &id)?;
-                let clip = &mut tl.tracks[t].clips[c];
+                locate(tl, &id)?;
+                let sound = sound_of(tl, &id);
                 for (key, value) in &patch {
+                    // Sound settings of a picture belong to its separate sound clip.
+                    if key == "audio" && !sound.is_empty() {
+                        for s in &sound {
+                            let (t, c) = locate(tl, s)?;
+                            merge(&mut tl.tracks[t].clips[c].audio, key, value)?;
+                        }
+                        continue;
+                    }
+                    let (t, c) = locate(tl, &id)?;
+                    let clip = &mut tl.tracks[t].clips[c];
                     match (key.as_str(), &mut clip.content) {
                         ("name", _) => merge(&mut clip.name, key, value)?,
                         ("transform", _) => merge(&mut clip.transform, key, value)?,
@@ -538,54 +829,50 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
             }
         }
         Command::SetKeyframes { clip_id, property, mut keyframes } => {
-            let (t, c) = locate(tl, &clip_id)?;
+            locate(tl, &clip_id)?;
             keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
-            let map = &mut tl.tracks[t].clips[c].keyframes;
-            if keyframes.is_empty() {
-                map.remove(&property);
-            } else {
-                map.insert(property, keyframes);
+            let mut targets = vec![clip_id];
+            if ["volume_db", "pan"].contains(&property.as_str()) {
+                let sound = sound_of(tl, &targets[0]);
+                if !sound.is_empty() {
+                    targets = sound;
+                }
+            }
+            for id in targets {
+                let (t, c) = locate(tl, &id)?;
+                let map = &mut tl.tracks[t].clips[c].keyframes;
+                if keyframes.is_empty() {
+                    map.remove(&property);
+                } else {
+                    map.insert(property.clone(), keyframes.clone());
+                }
             }
         }
         Command::SetTransition { clip_id, transition } => {
             let (t, c) = locate(tl, &clip_id)?;
+            for id in sound_of(tl, &clip_id) {
+                let (t, c) = locate(tl, &id)?;
+                tl.tracks[t].clips[c].transition_in = transition.as_ref().map(sound_transition);
+            }
             tl.tracks[t].clips[c].transition_in = transition;
         }
         Command::DetachAudio { clip_id, track_id } => {
             let (t, c) = locate(tl, &clip_id)?;
-            let clip = &mut tl.tracks[t].clips[c];
+            let clip = &tl.tracks[t].clips[c];
             let audible = clip.media_id().and_then(|m| media.get(&m)).is_some_and(|m| m.has_audio);
-            if !audible || clip.audio.muted {
+            if !audible || clip.audio.muted || tl.tracks[t].kind != TrackKind::Video {
                 return invalid("deze clip heeft geen geluid om los te koppelen");
             }
-            let mut sound = Clip::new(clip.content.clone(), clip.start, clip.duration);
-            sound.id = derived_id("c", &format!("{}/audio", clip.id));
-            sound.name = clip.name.clone();
-            sound.audio = clip.audio.clone();
-            for p in ["volume_db", "pan"] {
-                if let Some(k) = clip.keyframes.remove(p) {
-                    sound.keyframes.insert(p.into(), k);
-                }
+            separate(tl, &clip_id, track_id.as_deref(), half_frame)?;
+        }
+        Command::SetLink { clip_ids, linked } => {
+            let used = links(tl);
+            let link =
+                clip_ids.first().filter(|_| linked).and_then(|id| relink(&used, &Some(id.clone()), 0.0));
+            for id in clip_ids {
+                let (t, c) = locate(tl, &id)?;
+                tl.tracks[t].clips[c].link = link.clone();
             }
-            clip.audio = ClipAudio { muted: true, ..Default::default() };
-            let free = |t: &Track| {
-                t.kind == TrackKind::Audio
-                    && !t.locked
-                    && t.clips
-                        .iter()
-                        .all(|c| c.end() <= sound.start + half_frame || c.start >= sound.end() - half_frame)
-            };
-            let target = match track_id.or_else(|| tl.tracks.iter().find(|t| free(t)).map(|t| t.id.clone())) {
-                Some(id) => id,
-                None => {
-                    let n = tl.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count() + 1;
-                    let mut t = Track::new(TrackKind::Audio, format!("Audio {n}"));
-                    t.id = derived_id("t", &format!("audio{n}"));
-                    tl.tracks.push(t);
-                    tl.tracks.last().unwrap().id.clone()
-                }
-            };
-            place(track_mut(tl, &target)?, sound, PlaceMode::Overwrite, half_frame);
         }
         Command::DeleteRanges { ranges, ripple, track_ids } => {
             let mut list: Vec<(i64, i64)> = ranges
@@ -601,6 +888,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                     _ => merged.push(r),
                 }
             }
+            let used = links(tl);
             for track in tl.tracks.iter_mut() {
                 if track.locked || track_ids.as_ref().is_some_and(|ids| !ids.contains(&track.id)) {
                     continue;
@@ -608,7 +896,7 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 // Right to left, so earlier ranges keep their position.
                 for &(a, b) in merged.iter().rev() {
                     let (a, b) = (settings.seconds(a), settings.seconds(b));
-                    carve(track, a, b, half_frame);
+                    carve(track, a, b, half_frame, &used, None);
                     if ripple {
                         shift_after(track, b, a - b, half_frame);
                     }
@@ -666,7 +954,8 @@ fn apply(tl: &mut Timeline, command: &Command, media: &Catalog) -> Result<(), Ed
                 let mut clip = Clip::new(content, start, end - start);
                 clip.id = derived_id("c", &format!("{}{start:.4}", track.id));
                 clip.transform.y = y.unwrap_or(0.36);
-                place(track, clip, PlaceMode::Overwrite, half_frame);
+                carve(track, clip.start, clip.end(), half_frame, &Links::new(), None);
+                track.clips.push(clip);
             }
         }
         Command::AddMarker { time, label, color } => {

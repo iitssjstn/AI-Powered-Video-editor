@@ -58,6 +58,8 @@ Zonder taalmodel kan het ook: voer losse tools uit met `POST /projects/{id}/tool
 }
 ```
 
+Een video die je met `add_media` op een videotrack zet, krijgt vanzelf een gekoppelde geluidsclip op een audiotrack. Gekoppelde clips worden samen geknipt, verplaatst en verwijderd. Wil je dat niet, geef dan `"separate_audio": false` mee, of ontkoppel ze met `set_link`.
+
 `base_revision` is optioneel. Is het project intussen gewijzigd, dan krijg je status 409 en verandert er niets.
 
 ## Voortgang

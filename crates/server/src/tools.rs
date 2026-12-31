@@ -188,6 +188,33 @@ fn yes() -> bool {
     true
 }
 
+/// A whole edit in one go.
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct VideoIn {
+    /// Source parts in the wanted order. Omit to continue with the current timeline.
+    segments: Option<Vec<Segment>>,
+    /// Transition between segments; omit for hard cuts.
+    transition: Option<Transition>,
+    /// Cut out pauses.
+    remove_silences: bool,
+    /// Shortest pause to remove, default 0.6.
+    silence_seconds: Option<f64>,
+    /// Remove sentences that are said again right after.
+    remove_repeats: bool,
+    /// Punch in on every other clip.
+    zoom: bool,
+    /// Less noise, clearer speech, even loudness.
+    enhance_audio: bool,
+    /// New canvas size, for example 1080 and 1920 for vertical. Faces stay in view.
+    width: Option<u32>,
+    height: Option<u32>,
+    /// clean, bold or karaoke. Omit for none.
+    captions: Option<String>,
+    /// Wanted length in seconds, to check the result against.
+    target_seconds: Option<f64>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct SilenceIn {
@@ -334,14 +361,14 @@ struct ExportIn {
 
 const COMMANDS: &str = r##"Change the timeline with a batch of commands; all succeed or none. Times are timeline seconds. Each command is an object with "type" and these fields (? = optional):
 add_track{kind:video|audio|subtitle,name?,index?,id?} remove_track{track_id} update_track{track_id,name?,muted?,solo?,hidden?,locked?,volume_db?,pan?} move_track{track_id,index}
-add_media{track_id,media_id,start?,source_in,source_out?,mode?:overwrite|insert,id?}
+add_media{track_id,media_id,start?,source_in,source_out?,mode?:overwrite|insert,id?} (on a video track the sound becomes a linked clip on an audio track; linked clips are cut, moved and removed together)
 add_clip{track_id,clip:{start,duration,content:{type:"text",text,style?}|{type:"solid",color},transform?,effects?},mode?}
 remove_clips{clip_ids,ripple?} move_clip{clip_id,track_id?,start,mode?} trim_clip{clip_id,start?,end?,ripple?} split{time,clip_ids?} merge_clips{clip_ids} set_speed{clip_id,speed,ripple?}
 delete_ranges{ranges:[{start,end}],ripple?,track_ids?} (cuts all tracks in sync)
 update_clips{clip_ids,patch:{name?,transform?:{x,y,scale,rotation,opacity,fit:contain|cover,flip_h,crop_left,crop_top,crop_right,crop_bottom},color?:{exposure,brightness,contrast,saturation,temperature,tint,shadows,highlights} (all -1..1),effects?:{blur,vignette,fade_in,fade_out},audio?:{muted,volume_db,pan,fade_in,fade_out,processing:{denoise,voice_enhance,normalize}},text?,style?:{font:Inter|Montserrat|Anton|"Bebas Neue",size,weight,italic,uppercase,align,color,highlight_color,outline_color,outline_width,box_color,shadow,max_width,animation:none|fade|pop|slide_up}}}
 set_keyframes{clip_id,property:x|y|scale|rotation|opacity|volume_db|pan|blur|exposure|brightness|contrast|saturation|temperature,keyframes:[{time (from clip start),value,easing?:linear|hold|ease_in|ease_out|ease_in_out}]}
 set_transition{clip_id,transition:{kind:crossfade|dip|wipe_left|wipe_right|slide_left|slide_right|zoom,duration}|null} (at the start of the clip)
-detach_audio{clip_id,track_id?} set_settings{width?,height?,fps_num?,fps_den?,background?,master_volume_db?} add_marker{time,label,color?} remove_marker{marker_id} add_captions{cues:[{start,end,text}],track_id?,style?,y?,replace?}"##;
+set_link{clip_ids,linked:bool} detach_audio{clip_id,track_id?} set_settings{width?,height?,fps_num?,fps_den?,background?,master_volume_db?} add_marker{time,label,color?} remove_marker{marker_id} add_captions{cues:[{start,end,text}],track_id?,style?,y?,replace?}"##;
 
 struct Spec {
     name: &'static str,
@@ -362,7 +389,7 @@ fn schema<T: JsonSchema>() -> Value {
     v
 }
 
-const SPECS: [Spec; 23] = [
+const SPECS: [Spec; 24] = [
     Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
     Spec { name: "analyze_media", description: "Run analysis that is still missing and wait for it. Results are cached. Stages descriptions and moments use a language model and cost tokens.", schema: schema::<AnalyzeIn>, edits: false },
     Spec { name: "get_analysis", description: "Scenes, silences, people, objects, speakers, repeats, descriptions and important moments of one source, summarised.", schema: schema::<MediaIn>, edits: false },
@@ -373,6 +400,12 @@ const SPECS: [Spec; 23] = [
     Spec { name: "view_timeline_frames", description: "Look at the edited result exactly as it will be exported.", schema: schema::<TimelineFramesIn>, edits: false },
     Spec { name: "get_timeline", description: "Current tracks and clips with their ids.", schema: schema::<TimelineIn>, edits: false },
     Spec { name: "check_result", description: "Check the edit: length, gaps, very short clips, captions, dark frames and loudness. Use before finishing.", schema: schema::<CheckIn>, edits: false },
+    Spec {
+        name: "edit_video",
+        description: "Carry out a whole edit in one call: choose parts, remove silences and repeats, zoom, sound, format and captions, in the right order, and check the result. Prefer this over separate calls. Steps that are impossible are skipped and reported.",
+        schema: schema::<VideoIn>,
+        edits: true,
+    },
     Spec { name: "edit_timeline", description: COMMANDS, schema: schema::<EditIn>, edits: true },
     Spec { name: "build_montage", description: "Assemble source parts on the main video track in the given order.", schema: schema::<MontageIn>, edits: true },
     Spec { name: "remove_silences", description: "Cut pauses out of the whole timeline.", schema: schema::<SilenceIn>, edits: true },
@@ -496,8 +529,15 @@ impl Ctx {
                         serde_json::from_value(c).map_err(|e| bad(format!("opdracht {}: {e}", n + 1)))?,
                     );
                 }
-                self.apply(&i.label, commands).await
+                let mut out = self.apply(&i.label, commands).await?;
+                // Saves the model a separate look at the timeline.
+                let tl = self.timeline().await?;
+                if tl.clips().count() <= 60 {
+                    out.text = format!("{}\n{}", out.text, self.describe(&tl, 0.0, f64::MAX).await?);
+                }
+                Ok(out)
             }
+            "edit_video" => self.edit_video(parse(input)?).await,
             "build_montage" => self.montage(parse(input)?).await,
             "remove_silences" => self.remove_silences(parse(input)?).await,
             "remove_repeats" => self.remove_repeats().await,
@@ -863,6 +903,11 @@ impl Ctx {
         let mut out =
             format!("Canvas {}x{} at {:.3} fps, length {} s\n", s.width, s.height, s.fps(), t(tl.duration()));
         let mut shown = 0;
+        let partner = |c: &Clip| {
+            tl.clips()
+                .find(|(_, x)| x.link.is_some() && x.link == c.link && x.id != c.id)
+                .map(|(_, x)| x.id.clone())
+        };
         for track in &tl.tracks {
             out += &format!(
                 "Track {} \"{}\" {:?}{}{}{} volume {} dB, {} clips\n",
@@ -904,7 +949,11 @@ impl Ctx {
                         x.kind,
                         t(x.duration)
                     )),
-                    if c.audio.muted { " sound off" } else { "" },
+                    match partner(c) {
+                        Some(p) => format!(" linked with {p}"),
+                        None if c.audio.muted => " sound off".into(),
+                        None => String::new(),
+                    },
                     if c.keyframes.is_empty() {
                         String::new()
                     } else {
@@ -963,6 +1012,7 @@ impl Ctx {
                 source_out: Some(end),
                 mode: PlaceMode::Overwrite,
                 id: Some(id.clone()),
+                separate_audio: None,
             });
             let length = tl.settings.seconds(frames);
             if let (Some(tr), true) = (transition, n > 0) {
@@ -992,6 +1042,94 @@ impl Ctx {
         self.apply("Montage samengesteld", c).await
     }
 
+    async fn edit_video(&self, i: VideoIn) -> Out {
+        let mut report = vec![];
+        // Without the chosen parts the rest makes no sense, so that step has to succeed.
+        if let Some(segments) = i.segments {
+            let m = MontageIn { segments, transition: i.transition, replace: true };
+            report.push(self.montage(m).await?.text);
+        }
+        let mut note = |step: &str, r: Out| {
+            report.push(match r {
+                Ok(o) => o.text,
+                Err(e) => format!("Overgeslagen ({step}): {e}"),
+            })
+        };
+        if i.remove_repeats {
+            note("herhalingen", self.remove_repeats().await);
+        }
+        if i.remove_silences {
+            let min_seconds = i.silence_seconds.unwrap_or(0.6);
+            note("stiltes", self.remove_silences(SilenceIn { min_seconds, ..Default::default() }).await);
+        }
+        if let (Some(width), Some(height)) = (i.width, i.height) {
+            note("formaat", self.reframe(ReframeIn { width, height, follow_faces: true }).await);
+        }
+        if i.zoom {
+            note("inzoomen", self.zoom(ZoomIn::default()).await);
+        }
+        if i.enhance_audio {
+            note("geluid", self.enhance(EnhanceIn::default()).await);
+        }
+        if let Some(style) = i.captions.filter(|c| c != "none") {
+            note("ondertiteling", self.captions(CaptionsIn { style }).await);
+        }
+        if report.is_empty() {
+            return Err(bad("kies minstens één stap"));
+        }
+        let check = self.check(CheckIn { target_seconds: i.target_seconds }).await;
+        report.push(check.map_or_else(|e| e.to_string(), |o| o.text));
+        say(report.join("\n"))
+    }
+
+    /// What the agent needs to know before its first decision, so it does not have to ask for
+    /// it piece by piece: every question costs a request.
+    pub async fn briefing(&self) -> Result<String> {
+        /// Longer footage is analysed when the model asks for it, because it can take a while.
+        const PREPARE_SECONDS: f64 = 1800.0;
+        const TRANSCRIPT_CHARS: usize = 30_000;
+        let media: Vec<Media> =
+            self.media().await?.into_iter().filter(|m| m.probe.info.kind != MediaKind::Image).collect();
+        let total: f64 = media.iter().map(|m| m.probe.info.duration).sum();
+        if !media.is_empty() && total <= PREPARE_SECONDS {
+            let ids = media.iter().map(|m| m.id.clone()).collect();
+            self.ensure(ids, vec![Stage::Visual, Stage::Transcript, Stage::Detect, Stage::Speakers]).await?;
+        }
+        let mut out = format!("<media>\n{}</media>\n\n", self.list_media().await?.text);
+        let mut left = TRANSCRIPT_CHARS;
+        for m in &media {
+            let analysis = self.get_analysis(MediaIn { media_id: m.id.clone() }).await?.text;
+            out += &format!("<analysis media_id=\"{}\">\n{analysis}", m.id);
+            if m.probe.info.duration > 60.0 {
+                let seconds = (m.probe.info.duration / 20.0).clamp(6.0, 30.0);
+                for h in self.best(m, 12, seconds).await? {
+                    let (a, b) = (t(h.start), t(h.end));
+                    out += &format!("Highlight {a}-{b} score {:.2}: {}\n", h.score, h.reasons.join(", "));
+                }
+            }
+            out += "</analysis>\n";
+            if !self.text_allowed {
+                continue;
+            }
+            let words = media::words(self.app(), &m.id).await?;
+            if words.is_empty() {
+                continue;
+            }
+            let speakers = self.analysis::<Value>(&m.id, "speakers").await?;
+            let text = transcript_lines(&words, speakers.as_ref()).join("\n");
+            if text.len() <= left {
+                left -= text.len();
+                out += &format!("<transcript media_id=\"{}\">\n{text}\n</transcript>\n", m.id);
+            } else {
+                out += &format!(
+                    "The transcript of {} is too long to include; read parts with get_transcript.\n",
+                    m.id
+                );
+            }
+        }
+        Ok(out)
+    }
+
     async fn remove_silences(&self, i: SilenceIn) -> Out {
         if !(0.1..=60.0).contains(&i.min_seconds) || !(0.0..=5.0).contains(&i.padding) {
             return Err(bad("min_seconds moet 0,1 tot 60 zijn en padding 0 tot 5"));
@@ -1001,20 +1139,9 @@ impl Ctx {
         let s = &tl.settings;
         let n = s.frame(tl.duration()) as usize;
         let (mut covered, mut loud) = (vec![false; n], vec![false; n]);
-        // Speech lives on the video tracks; music on audio tracks must not hide pauses.
-        let sound = |tr: &Track, c: &Clip| {
-            eval::track_audible(&tl, tr)
-                && !c.audio.muted
-                && c.media_id().and_then(|m| catalog.get(&m)).is_some_and(|m| m.has_audio)
-        };
-        let kind = if tl.clips().any(|(tr, c)| tr.kind == TrackKind::Video && sound(tr, c)) {
-            TrackKind::Video
-        } else {
-            TrackKind::Audio
-        };
+        // Only what carries the story counts; music must not hide pauses.
         let mut cache: HashMap<Uuid, Option<AudioAnalysis>> = HashMap::new();
-        for (tr, c) in tl.clips().filter(|(tr, c)| tr.kind == kind && sound(tr, c)) {
-            let _ = tr;
+        for c in captions::voice_clips(&tl, &catalog) {
             let id = c.media_id().unwrap_or_default();
             if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(id) {
                 e.insert(self.analysis(&id.to_string(), "audio").await?);
@@ -1270,23 +1397,12 @@ impl Ctx {
         let ids = match i.clip_ids {
             Some(ids) => ids,
             None => {
-                let on = |kind: TrackKind| -> Vec<String> {
-                    tl.clips()
-                        .filter(|(t, c)| {
-                            t.kind == kind
-                                && !t.locked
-                                && !c.audio.muted
-                                && c.media_id().and_then(|m| catalog.get(&m)).is_some_and(|m| m.has_audio)
-                        })
-                        .map(|(_, c)| c.id.clone())
-                        .collect()
-                };
-                let v = on(TrackKind::Video);
-                if v.is_empty() {
-                    on(TrackKind::Audio)
-                } else {
-                    v
-                }
+                let locked = |c: &Clip| tl.find_clip(&c.id).is_none_or(|(t, _)| tl.tracks[t].locked);
+                captions::voice_clips(&tl, &catalog)
+                    .into_iter()
+                    .filter(|c| !locked(c))
+                    .map(|c| c.id.clone())
+                    .collect::<Vec<_>>()
             }
         };
         if ids.is_empty() {

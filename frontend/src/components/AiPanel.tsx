@@ -2,13 +2,13 @@ import { Check, CircleAlert, CornerDownLeft, LoaderCircle, Square, Undo2, X, Zap
 import { useEffect, useRef, useState } from "react";
 import { api, get, post } from "../lib/api";
 import { clock, money } from "../lib/format";
-import { attempt, openProject, refresh, restore, toast, useStore } from "../store";
+import { attempt, openDialog, openProject, refresh, restore, toast, useStore } from "../store";
 import type { ChatMessage, Plan, Task, Usage } from "../types";
 
 const TOOLS: Record<string, string> = {
   list_media: "Media bekeken", analyze_media: "Media geanalyseerd", get_analysis: "Analyse gelezen", get_transcript: "Transcript gelezen", search_transcript: "In spraak gezocht",
   find_highlights: "Hoogtepunten gezocht", view_source_frames: "Beelden bekeken", view_timeline_frames: "Resultaat bekeken", get_timeline: "Tijdlijn bekeken", check_result: "Resultaat gecontroleerd",
-  edit_timeline: "Tijdlijn aangepast", build_montage: "Montage samengesteld", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
+  edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", build_montage: "Montage samengesteld", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
   reframe: "Beeldformaat aangepast", enhance_audio: "Geluid verbeterd", duck_music: "Muziek afgestemd op spraak", auto_zoom: "Ingezoomd", create_short: "Losse video gemaakt",
   make_shorts: "Shorts gemaakt", auto_highlights: "Hoogtepunten gemonteerd", start_export: "Export gestart", propose_plan: "Plan gemaakt",
 };
@@ -103,6 +103,7 @@ function Finished({ task }: { task: Task }) {
   }, [task.id, task.status]);
   const r = task.result ?? {};
   const tokens = usage?.reduce((n, u) => n + u.input + u.cached + u.output, 0) ?? 0;
+  const requests = usage?.reduce((n, u) => n + u.requests, 0) ?? 0;
   const known = usage?.every((u) => u.cost != null);
   const cost = usage?.reduce((n, u) => n + (u.cost ?? 0), 0) ?? 0;
   return (
@@ -115,7 +116,7 @@ function Finished({ task }: { task: Task }) {
       <div className="flex items-center gap-2">
         {tokens > 0 && (
           <span title={usage!.map((u) => `${u.model}: ${u.input + u.cached} in, ${u.output} uit`).join("\n")}>
-            {tokens.toLocaleString("nl-NL")} tokens · {known ? (cost ? `± ${money(cost)}` : "gratis") : "prijs onbekend"}
+            {requests} {requests === 1 ? "aanvraag" : "aanvragen"} · {tokens.toLocaleString("nl-NL")} tokens · {known ? (cost ? `± ${money(cost)}` : "gratis") : "prijs onbekend"}
           </span>
         )}
         <span className="flex-1" />
@@ -245,7 +246,7 @@ export function AiPanel() {
       </details>
       <div className="space-y-2 border-t border-line p-3">
         {!ready && (
-          <button className="w-full rounded-md bg-raised px-3 py-2 text-left text-xs" onClick={() => useStore.setState({ dialog: "settings" })}>
+          <button className="w-full rounded-md bg-raised px-3 py-2 text-left text-xs" onClick={() => void openDialog("settings")}>
             Kies eerst een AI-model onder <u>Instellingen</u>. De snelle acties werken ook zonder.
           </button>
         )}

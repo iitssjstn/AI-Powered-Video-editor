@@ -114,6 +114,42 @@
     @apply h-auto py-1.5;
   }
 }
+/* Watching automatic edits: what goes, what is new, what changes, and the razor. */
+[data-mark="gone"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(-45deg, #ff3b30cc 0 6px, #b3140acc 6px 12px);
+  animation: appear 0.15s;
+}
+[data-mark="new"] {
+  animation: drop 0.28s ease-out;
+  box-shadow: 0 0 0 2px var(--good);
+}
+[data-mark="changed"] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.razor {
+  border-left: 2px solid var(--ink);
+  animation: razor 0.35s ease-out;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.94);
+  }
+}
+@keyframes razor {
+  from {
+    opacity: 0;
+    transform: translateY(-24px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

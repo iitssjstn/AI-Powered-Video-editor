@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { statSync } from "node:fs";
-import { account, footage, login } from "./helpers";
+import { account, footage, importMedia, json, login } from "./helpers";
 
 test("from an empty installation to an exported video", async ({ page }) => {
   const problems: string[] = [];
@@ -16,8 +16,11 @@ test("from an empty installation to an exported video", async ({ page }) => {
   const item = page.getByTestId("media-item");
   await expect(item).toContainText("480×270");
   await item.dragTo(page.locator("[data-track]").first(), { targetPosition: { x: 5, y: 20 } });
-  const clips = page.locator("[data-clip]");
+  // The picture and its sound each have their own clip.
+  const all = page.locator("[data-clip]");
+  const clips = page.locator("[data-track]").first().locator("[data-clip]");
   await expect(clips).toHaveCount(1);
+  await expect(all).toHaveCount(2);
 
   // Playback moves on and the picture is not empty.
   await page.getByRole("button", { name: "Afspelen", exact: true }).click();
@@ -31,9 +34,11 @@ test("from an empty installation to an exported video", async ({ page }) => {
   await page.evaluate(() => (window as any).cutlinePlayer.seek(2));
   await page.keyboard.press("s");
   await expect(clips).toHaveCount(2);
+  await expect(all).toHaveCount(4);
   await clips.first().click({ position: { x: 20, y: 30 } });
   await page.keyboard.press("Shift+Delete");
   await expect(clips).toHaveCount(1);
+  await expect(all).toHaveCount(2);
   const duration = () => page.evaluate(() => (window as any).cutlinePlayer.duration);
   expect(await duration()).toBeCloseTo(4, 1);
   await page.keyboard.press("Control+z");
@@ -51,11 +56,11 @@ test("from an empty installation to an exported video", async ({ page }) => {
 
   await page.getByRole("tab", { name: "Tekst en vlakken" }).click();
   await page.getByRole("button", { name: "Titel", exact: true }).click();
-  await expect(clips).toHaveCount(2);
-  await clips.filter({ hasText: "Titel" }).click();
+  await expect(all).toHaveCount(3);
+  await all.filter({ hasText: "Titel" }).click();
   await page.getByRole("textbox", { name: "Tekst", exact: true }).fill("Hallo wereld");
   await page.getByRole("textbox", { name: "Tekst", exact: true }).blur();
-  await expect(clips.filter({ hasText: "Hallo wereld" })).toHaveCount(1);
+  await expect(all.filter({ hasText: "Hallo wereld" })).toHaveCount(1);
   await page.getByRole("button", { name: "Keyframe Schaal" }).click();
   await expect(page.getByLabel("Verloop")).toBeVisible();
 
@@ -70,6 +75,45 @@ test("from an empty installation to an exported video", async ({ page }) => {
   expect(file.suggestedFilename()).toBe("Mijn eerste video.mp4");
   expect(statSync(await file.path()).size).toBeGreaterThan(10_000);
   expect(problems).toEqual([]);
+});
+
+test("automatic edits can be watched, skipped and switched off", async ({ page }) => {
+  await login(page);
+  const p = await json(page.request, "POST", "/projects", { name: "Live", width: 480, height: 270 });
+  const media = await importMedia(page.request, p.id);
+  const track = p.timeline.tracks[0].id;
+  await json(page.request, "PATCH", `/projects/${p.id}/timeline`, { commands: [{ type: "add_media", track_id: track, media_id: media }] });
+  const cut = (ranges: { start: number; end: number }[]) =>
+    json(page.request, "POST", `/projects/${p.id}/tools/edit_timeline`, { label: "Inkorten", commands: [{ type: "delete_ranges", ranges }] });
+  await page.goto(`/#${p.id}`);
+  const all = page.locator("[data-clip]");
+  await expect(all).toHaveCount(2);
+
+  await cut([{ start: 1, end: 2 }, { start: 4, end: 4.5 }]);
+  await expect(page.getByTestId("live")).toHaveText("Inkorten: knip 1 van 2");
+  // The part that goes is marked on both tracks before it disappears.
+  await expect(page.locator('[data-mark="gone"]')).toHaveCount(2);
+  await expect(page.getByTestId("live")).toHaveText("Inkorten: knip 2 van 2");
+  await expect(page.getByTestId("live")).toHaveCount(0);
+  await expect(all).toHaveCount(6);
+  const duration = () => page.evaluate(() => (window as any).cutlinePlayer.duration);
+  expect(await duration()).toBeCloseTo(4.5, 1);
+
+  await cut([{ start: 0.5, end: 1 }]);
+  await expect(page.getByTestId("live")).toBeVisible();
+  await page.getByRole("button", { name: "Overslaan" }).click();
+  await expect(page.getByTestId("live")).toHaveCount(0);
+  await expect.poll(duration).toBeCloseTo(4, 1);
+
+  await page.getByLabel("Live meekijken").selectOption("off");
+  await cut([{ start: 0, end: 0.5 }]);
+  await expect.poll(duration).toBeCloseTo(3.5, 1);
+  await expect(page.getByTestId("live")).toHaveCount(0);
+  await page.getByLabel("Live meekijken").selectOption("normal");
+
+  // Undo gives the previous version back at once.
+  await page.getByTitle(/Ongedaan maken/).click();
+  await expect.poll(duration).toBeCloseTo(4, 1);
 });
 
 test("settings, quick actions and history work from the interface", async ({ page }) => {

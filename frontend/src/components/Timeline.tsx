@@ -1,10 +1,11 @@
-import { ArrowDownToLine, Diamond, Eye, EyeOff, FoldHorizontal, Lock, Magnet, Merge, Plus, Scissors, Trash2, Unlock, Volume2, VolumeX, ZoomIn, ZoomOut, AudioLines, Flag } from "lucide-react";
+import { ArrowDownToLine, Diamond, Eye, EyeOff, FoldHorizontal, Lock, Magnet, Merge, Plus, Scissors, Trash2, Unlock, Volume2, VolumeX, ZoomIn, ZoomOut, AudioLines, Flag, Link2, Unlink2, Radio, SkipForward } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Mark } from "../engine/live";
 import { player } from "../engine/player";
 import { clipEnd, dbToGain, durationOf, snap, speedOf } from "../engine/eval";
 import { api, type Command } from "../lib/api";
 import { clock } from "../lib/format";
-import { addMedia, edit, removeSelected, selection, split, toast, useStore } from "../store";
+import { LIVE_SPEEDS, type LiveSpeed, addMedia, edit, isLive, leaders, removeSelected, selection, setLiveSpeed, split, stopLive, toast, useStore, withLinked } from "../store";
 import type { Clip, Media, Timeline as Doc, Track } from "../types";
 
 const HEAD = 176;
@@ -18,6 +19,8 @@ export const displayOrder = (tracks: Track[]) => [...tracks.filter((t) => t.kind
 interface Drag {
   kind: "move" | "start" | "end";
   ids: string[];
+  /** The clip that is dragged. */
+  anchor: Clip;
   delta: number;
   track?: string;
 }
@@ -106,6 +109,9 @@ const ClipView = memo(function ClipView(p: {
   view: [number, number];
   onDown: (e: React.PointerEvent, clip: Clip, kind: Drag["kind"]) => void;
   ghost?: { start: number; end: number };
+  mark?: Mark;
+  /** Milliseconds over which the clip slides to its place. */
+  glide?: number;
 }) {
   const { clip, track, media, zoom } = p;
   const start = p.ghost?.start ?? clip.start;
@@ -123,13 +129,15 @@ const ClipView = memo(function ClipView(p: {
       data-clip={clip.id}
       title={name}
       className={`absolute inset-y-0.5 overflow-hidden rounded-[5px] ${color} ${p.selected ? "z-10 ring-2 ring-accent" : "ring-1 ring-black/30"} ${track.locked ? "opacity-60" : "cursor-grab"}`}
-      style={{ left, width }}
+      data-mark={p.mark}
+      style={{ left, width, transition: p.glide ? `left ${p.glide}ms ease-in-out, width ${p.glide}ms ease-in-out` : undefined }}
       onPointerDown={(e) => p.onDown(e, clip, "move")}
     >
       {track.kind === "video" && media && <Filmstrip clip={clip} media={media} zoom={zoom} from={from} to={to} />}
       {wave && to > from && <Waveform clip={clip} left={Math.floor(from)} width={Math.ceil(to - from)} height={track.kind === "audio" ? 30 : 14} />}
       {width > 26 && (
         <div className={`pointer-events-none relative truncate px-1.5 text-[11px] leading-4 font-medium ${track.kind === "subtitle" ? "leading-[29px]" : ""}`} style={{ marginLeft: Math.min(from, Math.max(0, width - 60)) }}>
+          {clip.link && <Link2 size={10} className="mr-1 inline opacity-60" />}
           {speedOf(clip) !== 1 && `${speedOf(clip)}× `}
           {name}
         </div>
@@ -207,8 +215,9 @@ function Ruler({ width, zoom, left }: { width: number; zoom: number; left: numbe
 function Playhead() {
   const time = useStore((s) => s.time);
   const zoom = useStore((s) => s.zoom);
+  const live = useStore((s) => s.live);
   return (
-    <div className="pointer-events-none absolute inset-y-0 z-20 w-px bg-accent" style={{ left: HEAD + time * zoom }}>
+    <div className="pointer-events-none absolute inset-y-0 z-20 w-px bg-accent" style={{ left: HEAD + time * zoom, transition: live ? `left ${Math.min(220, live.ms * 0.5)}ms ease-out` : undefined }}>
       <div className="sticky top-0 -ml-[5px] h-2.5 w-[11px] rounded-b-sm bg-accent" />
     </div>
   );
@@ -218,7 +227,11 @@ function Toolbar() {
   const { snapping, zoom, selected } = useStore();
   const none = !selected.length;
   const chosen = selection();
-  const canDetach = chosen.length === 1 && chosen[0].track.kind === "video" && chosen[0].clip.content.type === "media" && !chosen[0].clip.audio.muted;
+  const media = useStore((s) => s.media);
+  const embedded = chosen.filter(
+    ({ track, clip: c }) => track.kind === "video" && c.content.type === "media" && !c.audio.muted && media.find((m) => c.content.type === "media" && m.id === c.content.media_id)?.probe.info.has_audio,
+  );
+  const linked = chosen.length > 0 && chosen.every((x) => x.clip.link);
   const add = (kind: string) => void edit([{ type: "add_track", kind }]);
   const setZoom = (z: number) => useStore.setState({ zoom: Math.min(800, Math.max(0.5, z)) });
   return (
@@ -235,8 +248,17 @@ function Toolbar() {
       <button className="tool" title="Samenvoegen" disabled={selected.length < 2} onClick={() => void edit([{ type: "merge_clips", clip_ids: selected }])}>
         <Merge size={16} />
       </button>
-      <button className="tool" title="Geluid loskoppelen" disabled={!canDetach} onClick={() => void edit([{ type: "detach_audio", clip_id: selected[0] }])}>
+      <button className="tool" title="Geluid op een eigen track zetten" disabled={!embedded.length} onClick={() => void edit(embedded.map(({ clip }) => ({ type: "detach_audio", clip_id: clip.id })))}>
         <AudioLines size={16} />
+      </button>
+      <button
+        className="tool"
+        title={linked ? "Beeld en geluid ontkoppelen" : "Clips koppelen, zodat ze samen bewegen"}
+        disabled={!linked && selected.length < 2}
+        aria-pressed={linked}
+        onClick={() => void edit([{ type: "set_link", clip_ids: selected, linked: !linked }])}
+      >
+        {linked ? <Unlink2 size={16} /> : <Link2 size={16} />}
       </button>
       <button className="tool" title="Marker plaatsen (M)" onClick={addMarker}>
         <Flag size={16} />
@@ -252,6 +274,7 @@ function Toolbar() {
         </button>
       ))}
       <div className="flex-1" />
+      <LiveControl />
       <button className="tool" title="Uitzoomen (-)" onClick={() => setZoom(zoom / 1.5)}>
         <ZoomOut size={16} />
       </button>
@@ -259,6 +282,36 @@ function Toolbar() {
       <button className="tool" title="Inzoomen (+)" onClick={() => setZoom(zoom * 1.5)}>
         <ZoomIn size={16} />
       </button>
+    </div>
+  );
+}
+
+function LiveControl() {
+  const live = useStore((s) => s.live);
+  const speed = useStore((s) => s.liveSpeed);
+  return (
+    <div className="mr-2 flex min-w-0 items-center gap-2 text-xs">
+      {live && (
+        <>
+          <span className="max-w-80 truncate font-medium" role="status" data-testid="live">
+            {live.label}
+          </span>
+          <button className="btn h-7 px-2 text-xs" onClick={() => void stopLive()}>
+            <SkipForward size={13} /> Overslaan
+          </button>
+        </>
+      )}
+      <label className="flex items-center gap-1 text-dim" title="Laat zien hoe de AI monteert">
+        <Radio size={14} className={live ? "animate-pulse text-bad" : ""} />
+        <span className="hidden xl:inline">Live meekijken</span>
+        <select className="h-7 rounded-md bg-raised px-1 text-ink" aria-label="Live meekijken" value={speed} onChange={(e) => setLiveSpeed(e.target.value as LiveSpeed)}>
+          {Object.entries(LIVE_SPEEDS).map(([k, [l]]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 }
@@ -274,7 +327,8 @@ export function Timeline() {
   const zoom = useStore((s) => s.zoom);
   const selected = useStore((s) => s.selected);
   const playing = useStore((s) => s.playing);
-  const tl = project.timeline;
+  const live = useStore((s) => s.live);
+  const tl = live?.timeline ?? project.timeline;
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<[number, number]>([0, 2000]);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -285,7 +339,9 @@ export function Timeline() {
 
   const measure = () => {
     const e = scroller.current;
-    if (e) setView([Math.max(0, e.scrollLeft - 200), e.scrollLeft + e.clientWidth - HEAD + 200]);
+    if (!e) return;
+    setView([Math.max(0, e.scrollLeft - 200), e.scrollLeft + e.clientWidth - HEAD + 200]);
+    if (useStore.getState().viewWidth !== e.clientWidth - HEAD) useStore.setState({ viewWidth: e.clientWidth - HEAD });
   };
   useEffect(() => {
     const o = new ResizeObserver(measure);
@@ -302,6 +358,16 @@ export function Timeline() {
     before.current = zoom;
     measure();
   }, [zoom]);
+
+  // The camera follows the razor.
+  useEffect(() => {
+    const e = scroller.current!;
+    if (!live) return;
+    const x = live.time * useStore.getState().zoom - e.scrollLeft;
+    const width = e.clientWidth - HEAD;
+    if (durationOf(live.timeline) * useStore.getState().zoom <= width) return void (e.scrollLeft = 0);
+    if (x < width * 0.1 || x > width * 0.85) e.scrollTo({ left: live.time * useStore.getState().zoom - width * 0.4, behavior: live.ms > 250 ? "smooth" : "auto" });
+  }, [live]);
 
   useEffect(() => {
     if (!playing) return;
@@ -330,6 +396,7 @@ export function Timeline() {
 
   const scrub = (e: React.PointerEvent) => {
     if (e.button) return;
+    if (isLive()) return void stopLive();
     player.pause();
     player.seek(timeAt(e.clientX));
     const move = (m: PointerEvent) => player.seek(timeAt(m.clientX));
@@ -344,12 +411,15 @@ export function Timeline() {
   const onDown = useRef((e: React.PointerEvent, clip: Clip, kind: Drag["kind"]) => {
     if (e.button) return;
     e.stopPropagation();
+    if (isLive()) return void stopLive();
     const st = useStore.getState();
     const doc = st.project!.timeline;
     const track = doc.tracks.find((t) => t.clips.some((c) => c.id === clip.id))!;
     let ids = st.selected;
-    if (e.shiftKey || e.ctrlKey || e.metaKey) ids = ids.includes(clip.id) ? ids.filter((i) => i !== clip.id) : [...ids, clip.id];
-    else if (!ids.includes(clip.id) || kind !== "move") ids = [clip.id];
+    // Linked clips are selected together; the clicked one comes first.
+    const group = withLinked([clip.id]);
+    if (e.shiftKey || e.ctrlKey || e.metaKey) ids = ids.includes(clip.id) ? ids.filter((i) => !group.includes(i)) : [...ids, ...group];
+    else if (!ids.includes(clip.id) || kind !== "move") ids = group;
     useStore.setState({ selected: ids });
     if (track.locked || !ids.includes(clip.id)) return;
 
@@ -378,9 +448,9 @@ export function Timeline() {
       if (kind === "move") delta = Math.max(delta, -Math.min(...list.map((c) => c.start)));
       const over = document.elementsFromPoint(m.clientX, m.clientY).find((n) => (n as HTMLElement).dataset?.track) as HTMLElement | undefined;
       const target = doc.tracks.find((t) => t.id === over?.dataset.track);
-      const fits = kind === "move" && ids.length === 1 && target && !target.locked && (target.kind === track.kind || (track.kind === "subtitle" && target.kind === "video" && clip.content.type === "text"));
+      const fits = kind === "move" && ids.length === group.length && target && !target.locked && (target.kind === track.kind || (track.kind === "subtitle" && target.kind === "video" && clip.content.type === "text"));
       setLine(guide);
-      setDrag((now = { kind, ids, delta, track: fits ? target.id : undefined }));
+      setDrag((now = { kind, ids, anchor: clip, delta, track: fits ? target.id : undefined }));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -392,7 +462,9 @@ export function Timeline() {
       let cmds: Command[];
       if (kind === "move") {
         // Towards the movement first, so moved clips do not overwrite each other.
-        cmds = [...list]
+        // For linked clips one command is enough, given for the clip that was dragged.
+        cmds = leaders([clip, ...list.filter((c) => c !== clip)].map((c) => ({ clip: c })))
+          .map((x) => x.clip)
           .sort((a, b) => (delta > 0 ? b.start - a.start : a.start - b.start))
           .map((c) => ({ type: "move_clip", clip_id: c.id, start: snap(s, c.start + delta), ...(to ? { track_id: to } : {}) }));
         if (!to && Math.abs(delta) < 0.4 / (s.fps_num / s.fps_den)) cmds = [];
@@ -418,6 +490,10 @@ export function Timeline() {
   const ghost = (c: Clip) => {
     if (!drag?.ids.includes(c.id)) return undefined;
     const end = clipEnd(c);
+    // Linked clips only follow at the edge they share.
+    const shared = (a: number, b: number) => Math.abs(a - b) < 0.02;
+    if (drag.kind === "start" && !shared(c.start, drag.anchor.start)) return undefined;
+    if (drag.kind === "end" && !shared(end, clipEnd(drag.anchor))) return undefined;
     if (drag.kind === "move") return { start: c.start + drag.delta, end: end + drag.delta };
     if (drag.kind === "start") return { start: Math.min(end - 0.03, Math.max(0, c.start + drag.delta)), end };
     return { start: c.start, end: Math.max(c.start + 0.03, end + drag.delta) };
@@ -480,6 +556,8 @@ export function Timeline() {
                       view={view}
                       onDown={onDown}
                       ghost={ghost(c)}
+                      mark={live?.marks[c.id]}
+                      glide={live?.glide ? live.ms * 0.85 : undefined}
                     />
                   ))}
               </div>
@@ -491,6 +569,11 @@ export function Timeline() {
             </p>
           )}
           {line !== null && <div className="pointer-events-none absolute inset-y-0 z-20 w-px bg-ink/70" style={{ left: HEAD + line * zoom }} />}
+          {live?.cuts.map((t) => (
+            <div key={`${t}:${live.label}`} className="razor pointer-events-none absolute inset-y-0 z-20" style={{ left: HEAD + t * zoom }}>
+              <Scissors size={14} className="sticky top-8 -ml-[7px] text-ink" />
+            </div>
+          ))}
           <Playhead />
         </div>
       </div>

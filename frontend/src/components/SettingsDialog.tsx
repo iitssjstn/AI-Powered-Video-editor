@@ -13,6 +13,7 @@ const KINDS: Record<string, [string, string]> = {
   openai: ["OpenAI", ""],
   gemini: ["Google Gemini", ""],
   openrouter: ["OpenRouter", ""],
+  nvidia: ["Nvidia", ""],
   ollama: ["Ollama", "http://localhost:11434/v1"],
   lm_studio: ["LM Studio", "http://localhost:1234/v1"],
   custom: ["Ander OpenAI-compatibel adres", "http://"],
