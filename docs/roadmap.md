@@ -6,7 +6,7 @@ Status van de vier fasen, en wat er bewust nog niet in zit.
 
 **Fase 1, fundament.** Projecten, import (video, audio, afbeeldingen), realtime voorbeeld, tijdlijn met meerdere tracks, knippen, trimmen, splitsen, samenvoegen, slepen met magnetisch uitlijnen, overgangen, effecten en looks, tekst, ongedaan maken, versiegeschiedenis, automatisch opslaan, export, REST API.
 
-**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 27 montagetools, kosten per opdracht, privacy-instellingen.
+**Fase 2, AI.** Acht soorten providers met eigen keys en een model per taak, transcriptie, analyse van beeld en geluid, AI-chat, 28 montagetools, kosten per opdracht, privacy-instellingen.
 
 **Fase 3, professioneel.** Keyframes met verloop, kleurcorrectie en looks, vervaging en vignet, mixer met solo en meters, ruisonderdrukking en stemverbetering, voorbeeldversies van grote bestanden, hardwarematige codering met terugval op de processor.
 
@@ -30,7 +30,7 @@ De code is er, maar deze onderdelen konden tijdens de ontwikkeling niet in het e
 7. Onderbroken uploads hervatten.
 8. Verschillende stijlen naast elkaar, bijvoorbeeld per kanaal. Nu is er alleen onderscheid tussen horizontaal en verticaal.
 
-9. Een eigen AI die leert monteren van bewaarde montages. Een eerste model, getraind op 9.000 openbare video's (Mr. HiSum, CC BY 4.0, kenmerken van TripleSumm), was op 50 door mensen beoordeelde video's (TVSum) niet beter dan de huidige puntentelling: 0,13 tegen 0,14. Het zit daarom niet in Cutline. Openbare voorbeelden laten zien wat kijkers terugspoelen, niet hoe een editor knipt.
+9. De eigen AI (zie [models](../models/README.md)) verder leren: meer soorten fouten, Nederlandse voorbeelden, oefenen voor punten, en ook letten op beeld en geluid. Een eerder model dat leerde van wat kijkers terugspoelen (Mr. HiSum) was niet beter dan de huidige puntentelling en is niet gebruikt.
 
 ## Afwijkingen van het oorspronkelijke plan
 

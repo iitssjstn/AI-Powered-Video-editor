@@ -103,7 +103,7 @@ impl Handle {
         self.ctl.cancel.load(Ordering::Relaxed)
     }
     /// The same work, but showing how far it is and how long it will still take.
-    fn timed(&self, what: String) -> Handle {
+    pub fn timed(&self, what: String) -> Handle {
         let (ctl, status) = (self.ctl.clone(), self.status.clone());
         self.message(what.clone());
         // Counts from the first sign of progress: loading a model says nothing about the speed.

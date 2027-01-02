@@ -8,6 +8,11 @@ pub struct Config {
     pub ffprobe: PathBuf,
     /// Program and leading arguments of the machine-learning worker. Empty when not installed.
     pub worker: Vec<String>,
+    /// Program that runs Cutline's own editor (llama-server), and what that editor learned.
+    pub llama: Option<PathBuf>,
+    pub editor: Option<PathBuf>,
+    /// The model it builds on, when it is already somewhere. Otherwise it is downloaded.
+    pub editor_base: Option<PathBuf>,
     /// Folder whose files may be used in place instead of being uploaded.
     pub import_dir: Option<PathBuf>,
     /// Files may be opened by path. Only for the desktop app, where the user owns the machine.
@@ -34,6 +39,9 @@ impl Default for Config {
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
             worker: vec![],
+            llama: None,
+            editor: None,
+            editor_base: None,
             import_dir: None,
             local_files: false,
             allow_registration: false,
@@ -75,6 +83,9 @@ impl Config {
         if let Some(v) = var("WORKER") {
             c.worker = v.split_whitespace().map(String::from).collect();
         }
+        c.llama = var("LLAMA").map(Into::into);
+        c.editor = var("EDITOR").map(Into::into);
+        c.editor_base = var("EDITOR_BASE").map(Into::into);
         c.import_dir = var("IMPORT_DIR").map(Into::into);
         num(var("ALLOW_REGISTRATION"), &mut c.allow_registration);
         num(var("ALLOW_PRIVATE_WEBHOOKS"), &mut c.allow_private_webhooks);
