@@ -1,0 +1,17 @@
+EIGEN AI TRAINEN
+
+1. Pak de zip uit op een schijf met minstens 40 GB vrij, bijvoorbeeld D:\eigen-ai.
+   Gebruik een korte map zonder rare tekens, en niet OneDrive.
+2. Dubbelklik op START.bat. De eerste keer downloadt hij ongeveer 15 GB.
+   Windows kan waarschuwen omdat het bestand niet ondertekend is:
+   Meer informatie, Toch uitvoeren.
+3. Kies 1 (proef) en stuur de laatste regels naar Claude.
+4. Is dat goed, kies dan 2 (leren). Stoppen mag altijd met Ctrl+C.
+   De volgende keer gaat hij verder waar hij was.
+
+Alles blijft in deze map. Weg ermee? Verwijder de map.
+Sluit games en Cutline tijdens het leren, want die gebruiken ook de videokaart.
+
+De voorbeelden komen uit FineVideo (Hugging Face), YouTube-video's met een
+Creative Commons-licentie. De maker en titel staan bij elke video in
+oefenen.jsonl en examen.jsonl. Het model is Qwen3.5-4B (Apache 2.0).
