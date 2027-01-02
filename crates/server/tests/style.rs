@@ -93,8 +93,10 @@ struct Server {
 
 impl Server {
     async fn new(name: &str) -> Self {
-        let cfg =
-            Config { data: scratch(name), bind: "127.0.0.1:0".into(), threads: 2, ..Default::default() };
+        Self::with(name, Config::default()).await
+    }
+    async fn with(name: &str, cfg: Config) -> Self {
+        let cfg = Config { data: scratch(name), bind: "127.0.0.1:0".into(), threads: 2, ..cfg };
         let running = start(cfg, None).await.unwrap();
         let s = Self {
             base: format!("http://{}/api/v1", running.address),
@@ -623,4 +625,87 @@ async fn refused_suggestions_say_something_too() {
     // Undo goes back to before the suggestions, not to one that was never chosen.
     s.ok("POST", &format!("/projects/{p}/undo"), json!({})).await;
     assert_eq!(s.clips(&p, "video").await.len(), 1);
+}
+
+/// Cutline's own model, played by a script that answers like it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_own_model_cleans_up_without_any_provider() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("own-model");
+    let program = dir.join("llama-server");
+    std::fs::write(
+        &program,
+        r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = int(sys.argv[sys.argv.index("--port") + 1])
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, d):
+        b = json.dumps(d).encode(); self.send_response(200); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self): self.reply({})
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][1]["content"]
+        gone = [l.split()[0] for l in q.splitlines() if "zin1." in l or "zin2." in l or "zin7." in l]
+        self.reply({"choices": [{"message": {"content": ", ".join(gone) or "none"}}]})
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let lesson = dir.join("lesson.gguf");
+    std::fs::write(&lesson, "x").unwrap();
+    let cfg = Config {
+        llama: Some(program),
+        editor: Some(lesson.clone()),
+        editor_base: Some(lesson),
+        ..Default::default()
+    };
+    let s = Server::with("own", cfg).await;
+    let media = s.media().await;
+    let p = s.project("Stream", &media).await;
+    let run = || async {
+        s.wait(&s.ok("POST", &format!("/projects/{p}/tools/clean_recording"), json!({})).await).await
+    };
+    // The timeline is still empty: the whole recording is used.
+    let t = run().await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let text = t["result"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("2 stukken weggehaald") && text.contains("zin2.") && text.contains("zin7."),
+        "{text}"
+    );
+    let num = |v: &Value| v.as_f64().unwrap();
+    let parts: Vec<(f64, f64)> = s
+        .clips(&p, "video")
+        .await
+        .iter()
+        .map(|c| (num(&c["content"]["source_in"]), num(&c["content"]["source_in"]) + num(&c["duration"])))
+        .collect();
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    for (i, (from, to)) in sentences().into_iter().enumerate() {
+        let whole = parts.iter().any(|x| x.0 <= from + 0.06 && x.1 >= to - 0.06);
+        let touched = parts.iter().any(|x| x.0 < to - 0.1 && x.1 > from + 0.1);
+        assert_eq!(
+            (whole, touched),
+            if [1, 2, 7].contains(&i) { (false, false) } else { (true, true) },
+            "{i}"
+        );
+    }
+    // Everything can be undone at once, and nothing is left to do the second time.
+    let again = run().await;
+    assert!(again["result"]["text"].as_str().unwrap().contains("niets om weg te halen"), "{again}");
+    assert_eq!(s.get("/providers").await, json!([]));
+
+    // An installation without it says so, and another AI never gets to see it.
+    let plain = Server::new("without-own").await;
+    let media = plain.media().await;
+    let p = plain.project("Leeg", &media).await;
+    let t =
+        plain.wait(&plain.ok("POST", &format!("/projects/{p}/tools/clean_recording"), json!({})).await).await;
+    assert!(t["error"].as_str().unwrap().contains("niet in deze installatie"), "{t}");
+    let (url, seen) = model(vec![]).await;
+    plain.use_model(&url).await;
+    plain.assign(&p, "Kijk even").await;
+    assert!(!seen.lock().unwrap()[0].to_string().contains("clean_recording"));
 }

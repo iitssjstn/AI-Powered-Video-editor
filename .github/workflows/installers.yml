@@ -60,6 +60,8 @@ jobs:
           desktop/bundle/worker/worker selftest
       - name: FFmpeg ophalen
         run: scripts/fetch-ffmpeg.sh ${{ matrix.system }}
+      - name: Eigen AI ophalen
+        run: scripts/fetch-llama.sh ${{ matrix.system }}
       - name: Tests met de meegeleverde FFmpeg
         run: |
           export PATH="$PWD/desktop/bundle/ffmpeg:$PATH"

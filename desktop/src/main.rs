@@ -37,6 +37,11 @@ fn bundled(dir: &Path, folder: &str, name: &str) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
+fn resource(dir: &Path, name: &str) -> Option<PathBuf> {
+    let file = dir.join("bundle").join(name);
+    file.is_file().then_some(file)
+}
+
 fn config(app: &AppHandle) -> anyhow::Result<Config> {
     let resources = app.path().resource_dir()?;
     let mut c = Config::from_env();
@@ -54,6 +59,11 @@ fn config(app: &AppHandle) -> anyhow::Result<Config> {
     }
     if let Some(worker) = bundled(&resources, "worker", "worker") {
         c.worker = vec![worker.to_string_lossy().into_owned()];
+    }
+    if let (Some(llama), Some(editor)) =
+        (bundled(&resources, "llama", "llama-server"), resource(&resources, "editor/cutline-editor.gguf"))
+    {
+        (c.llama, c.editor) = (Some(llama), Some(editor));
     }
     Ok(c)
 }
@@ -103,6 +113,7 @@ fn check(app: &AppHandle, report: &Path) -> anyhow::Result<bool> {
     let mut cfg = config(app)?;
     cfg.data = std::env::temp_dir().join(format!("cutline-check-{}", std::process::id()));
     let (used, data) = (format!("{} {:?}", cfg.ffmpeg.display(), cfg.worker), cfg.data.clone());
+    let (llama, editor) = (cfg.llama.clone(), cfg.editor.clone());
     let (caps, worker) = tauri::async_runtime::block_on(async {
         let r = start(cfg, None).await?;
         let caps = r.app.caps().await;
@@ -110,10 +121,27 @@ fn check(app: &AppHandle, report: &Path) -> anyhow::Result<bool> {
         anyhow::Ok((caps, worker))
     })?;
     let encoders: Vec<&str> = caps.encoders.iter().filter(|e| e.available).map(|e| e.name.as_str()).collect();
-    let ok = encoders.contains(&"libx264") && worker.is_ok();
+    // Loads everything the own model runs on, without the model itself: that is downloaded later.
+    let editor = match (&llama, &editor) {
+        (Some(p), Some(_)) => std::process::Command::new(p)
+            .arg("--version")
+            .output()
+            .map(|o| {
+                (
+                    o.status.success(),
+                    String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout),
+                )
+            })
+            .unwrap_or_else(|e| (false, e.to_string())),
+        _ => (false, "missing".into()),
+    };
+    let ok = encoders.contains(&"libx264") && worker.is_ok() && editor.0;
     std::fs::write(
         report,
-        format!("ok: {ok}\nused: {used}\n{}\nencoders: {encoders:?}\n{worker:?}\n", caps.ffmpeg_version),
+        format!(
+            "ok: {ok}\nused: {used}\n{}\nencoders: {encoders:?}\n{worker:?}\nown editor: {editor:?}\n",
+            caps.ffmpeg_version
+        ),
     )?;
     std::fs::remove_dir_all(data).ok();
     Ok(ok)

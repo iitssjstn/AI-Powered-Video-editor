@@ -6,6 +6,7 @@ use crate::api::{Api, Empty, Scope};
 use crate::auth::Auth;
 use crate::error::{bad, Result};
 use crate::media::{self, Media, Stage};
+use crate::own;
 use crate::projects::{self, Actor, EditRequest};
 use crate::settings::{self, Purpose};
 use crate::style::{self, Style};
@@ -93,6 +94,15 @@ type Out = Result<ToolOutput>;
 
 fn say(text: impl Into<String>) -> Out {
     Ok(ToolOutput { text: text.into(), ..Default::default() })
+}
+
+/// 75 -> 1:15
+fn clock(v: f64) -> String {
+    let s = v.round().max(0.0) as u64;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
 }
 
 fn t(v: f64) -> String {
@@ -443,7 +453,10 @@ fn schema<T: JsonSchema>() -> Value {
     v
 }
 
-const SPECS: [Spec; 27] = [
+/// Our own editor. Another AI does not get to use it: it is there instead of one.
+const OWN: &str = "clean_recording";
+
+const SPECS: [Spec; 28] = [
     Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
     Spec { name: "analyze_media", description: "Run analysis that is still missing and wait for it. Results are cached. Stages descriptions and moments use a language model and cost tokens.", schema: schema::<AnalyzeIn>, edits: false },
     Spec { name: "get_analysis", description: "Scenes, silences, people, objects, speakers, repeats, descriptions and important moments of one source, summarised.", schema: schema::<MediaIn>, edits: false },
@@ -463,6 +476,7 @@ const SPECS: [Spec; 27] = [
     Spec { name: "edit_timeline", description: COMMANDS, schema: schema::<EditIn>, edits: true },
     Spec { name: "build_montage", description: "Assemble source parts on the main video track in the given order.", schema: schema::<MontageIn>, edits: true },
     Spec { name: "remove_silences", description: "Cut pauses out of the whole timeline.", schema: schema::<SilenceIn>, edits: true },
+    Spec { name: OWN, description: "Cutline's own model cleans up the recording: failed takes, false starts, repeats, talk that is not for the viewer and useless silence. Runs on this computer.", schema: schema::<NoInput>, edits: true },
     Spec { name: "remove_repeats", description: "Remove sentences that are said again right after (retakes); the last take stays.", schema: schema::<NoInput>, edits: true },
     Spec { name: "add_captions", description: "Replace the captions with new ones from the transcript that follow the current edit. Do this after cutting.", schema: schema::<CaptionsIn>, edits: true },
     Spec { name: "reframe", description: "Change the canvas size and fill it with the picture, optionally following faces.", schema: schema::<ReframeIn>, edits: true },
@@ -492,7 +506,7 @@ impl Toolbox for Ctx {
     fn definitions(&self) -> Vec<ToolDef> {
         let mut out: Vec<ToolDef> = SPECS
             .iter()
-            .filter(|s| !(s.name == "start_export" && self.mode != Some(Mode::Autopilot)))
+            .filter(|s| s.name != OWN && !(s.name == "start_export" && self.mode != Some(Mode::Autopilot)))
             .map(|s| ToolDef { name: s.name.into(), description: s.description.into(), schema: (s.schema)() })
             .collect();
         if self.mode == Some(Mode::Assisted) {
@@ -615,6 +629,7 @@ impl Ctx {
             "edit_video" => self.edit_video(parse(input)?).await,
             "build_montage" => self.montage(parse(input)?).await,
             "remove_silences" => self.remove_silences(parse(input)?).await,
+            OWN => self.clean_recording().await,
             "remove_repeats" => self.remove_repeats().await,
             "add_captions" => self.captions(parse(input)?).await,
             "reframe" => self.reframe(parse(input)?).await,
@@ -1463,6 +1478,110 @@ impl Ctx {
         }
         let label = format!("{} stiltes verwijderd", ranges.len());
         self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
+    }
+
+    /// Lets our own model clean up what is on the timeline, or everything when it is empty.
+    async fn clean_recording(&self) -> Out {
+        // One at a time: two would not fit on most graphics cards.
+        static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let cfg = &self.app().cfg;
+        if !own::installed(cfg) {
+            return Err(bad("je eigen AI zit niet in deze installatie"));
+        }
+        let mut tl = self.timeline().await?;
+        if tl.clips().all(|(_, c)| c.media_id().is_none()) {
+            let all = self.media().await?;
+            let videos = all.iter().filter(|m| m.probe.info.kind == MediaKind::Video);
+            let whole =
+                |m: &Media| Segment { media_id: m.id.clone(), start: 0.0, end: m.probe.info.duration };
+            let segments: Vec<Segment> = videos.map(whole).collect();
+            if segments.is_empty() {
+                return Err(bad("voeg eerst een video toe"));
+            }
+            self.montage(MontageIn { segments, transition: None, replace: true, exact: true }).await?;
+            tl = self.timeline().await?;
+        }
+        let words = self.transcripts(&tl).await?;
+        let catalog = projects::catalog(self.app(), &self.project).await?;
+        let mut clips = captions::voice_clips(&tl, &catalog);
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // Times on the timeline from here on, so a recording in pieces reads as one story.
+        let mut lines: Vec<own::Line> = vec![];
+        for c in clips {
+            let (Some((a, b)), Some(w)) = (c.source_range(), c.media_id().and_then(|m| words.get(&m))) else {
+                continue;
+            };
+            lines.extend(own::lines(w, a, b).into_iter().filter_map(|l| {
+                let r = captions::source_to_timeline(c, l.start, l.end)?;
+                Some(own::Line { start: r.start, end: r.end, text: l.text })
+            }));
+        }
+        if !lines.iter().any(|l| l.text.is_some()) {
+            return Err(bad("er wordt niets gezegd in deze opname; je eigen AI werkt op wat hij hoort"));
+        }
+        let gone = {
+            self.h.message("Wachten tot je eigen AI vrij is");
+            let _turn = BUSY.lock().await;
+            if !own::downloaded(cfg) {
+                let h = self.h.timed("Je eigen AI downloaden (eenmalig, 3 GB)".into());
+                own::download(cfg, &h.ctl).await?;
+            }
+            self.h.message("Je eigen AI start");
+            let editor = own::Editor::start(cfg, &self.h.ctl).await?;
+            let h = self.h.timed("Je eigen AI monteert".into());
+            editor.judge(&lines, &h.ctl).await?
+        };
+        if lines.iter().zip(&gone).all(|(l, g)| *g || l.text.is_none()) {
+            return Err(bad("je eigen AI wilde alles weghalen; er is niets veranderd"));
+        }
+        let taste = &self.style.taste;
+        let (mut ranges, mut said): (Vec<TimeRange>, Vec<String>) = Default::default();
+        let mut i = 0;
+        while i < lines.len() {
+            if !gone[i] {
+                i += 1;
+                continue;
+            }
+            let from = i;
+            while i < lines.len() && gone[i] {
+                i += 1;
+            }
+            // Leave room around what stays, as far as there is any.
+            let before = from.checked_sub(1).map_or(0.0, |k| lines[k].end);
+            let next = lines.get(i).map_or(tl.duration(), |l| l.start);
+            let (first, last) = (lines[from].start, lines[i - 1].end);
+            let start = if from == 0 { 0.0 } else { (before + taste.after).min(first.max(before)) };
+            let end = if i == lines.len() { next } else { (next - taste.before).max(last.min(next)) };
+            let (start, end) = (tl.settings.snap(start), tl.settings.snap(end));
+            if end - start < 0.1 {
+                continue;
+            }
+            let text: Vec<&str> = lines[from..i].iter().filter_map(|l| l.text.as_deref()).collect();
+            if !text.is_empty() {
+                let short: String = text.join(" ").chars().take(90).collect();
+                said.push(format!("{}  “{short}”", clock(start)));
+            }
+            ranges.push(TimeRange { start, end });
+        }
+        if ranges.is_empty() {
+            return say("Je eigen AI vond niets om weg te halen.");
+        }
+        let total: f64 = ranges.iter().map(|r| r.end - r.start).sum();
+        let count = ranges.len();
+        let pieces = format!("{count} {} weggehaald", if count == 1 { "stuk" } else { "stukken" });
+        let label = format!("Eigen AI: {pieces}");
+        let mut out =
+            self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await?;
+        out.text = format!("{pieces}, samen {} van de {}.", clock(total), clock(tl.duration()));
+        if !said.is_empty() {
+            let more = said.len().saturating_sub(40);
+            said.truncate(40);
+            out.text += &format!("\n\nWeggehaald (tijd in de opname):\n{}", said.join("\n"));
+            if more > 0 {
+                out.text += &format!("\nen nog {more}");
+            }
+        }
+        Ok(out)
     }
 
     async fn remove_repeats(&self) -> Out {
