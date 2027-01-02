@@ -26,5 +26,5 @@ for f in "$from"/llama-server "$from"/llama-server.exe "$from"/*.dll "$from"/*.s
   esac
   if [ -e "$f" ]; then cp -L "$f" "$out/"; fi
 done
-cp "$root/models/cutline-editor.gguf" "$root/desktop/bundle/editor/"
+cp "$root/models/cutline-editor.gguf" "$root/models/cutline-taste.npz" "$root/desktop/bundle/editor/"
 du -sh "$out"

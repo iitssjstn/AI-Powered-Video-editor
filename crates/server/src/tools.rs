@@ -11,7 +11,7 @@ use crate::projects::{self, Actor, EditRequest};
 use crate::settings::{self, Profile, Purpose};
 use crate::style::{self, Style};
 use crate::tasks::{self, Done, Handle, Task};
-use crate::App;
+use crate::{worker, App};
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::Json;
@@ -1482,6 +1482,27 @@ impl Ctx {
         self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
     }
 
+    /// How much viewers would like to see each second again, judged by its sound. Empty when that
+    /// part is not installed.
+    async fn heard(&self, m: &Media) -> Result<Vec<f64>> {
+        #[derive(serde::Deserialize)]
+        struct Heard {
+            seconds: Vec<f64>,
+        }
+        let Some(weights) = self.app().cfg.taste.clone().filter(|_| m.probe.info.has_audio) else {
+            return Ok(vec![]);
+        };
+        if !media::has_analysis(self.app(), &m.id, "taste", "1").await? {
+            let input = m.derived(self.app(), "proxy.mp4").to_string_lossy().into_owned();
+            let args =
+                ["taste", "--input", &input, "--weights", &weights.to_string_lossy()].map(String::from);
+            let h = self.h.timed("Luisteren naar de leukste momenten".into());
+            let v = h.blocking(move |h| worker::run(&h.app, &args, &h.ctl)).await?;
+            media::save_analysis(self.app(), &m.id, "taste", "1", &v).await?;
+        }
+        Ok(self.analysis::<Heard>(&m.id, "taste").await?.map_or(vec![], |h| h.seconds))
+    }
+
     /// Makes a whole video with our own model: the best moments up to the wanted length, without
     /// slips and noise, in the shape of the profile. Returns what it did and how it went.
     pub async fn own_video(&self, prompt: &str, profile: Option<Profile>) -> Result<(String, String)> {
@@ -1499,7 +1520,9 @@ impl Ctx {
         // Everything in the order of the recordings: which one, and when.
         let mut from: Vec<usize> = vec![];
         let mut lines: Vec<own::Line> = vec![];
-        let mut loud: Vec<f64> = vec![];
+        let (mut loud, mut liked): (Vec<f64>, Vec<f64>) = Default::default();
+        let planned = profile.as_ref().map(|p| p.target_seconds).filter(|t| *t > 0.0);
+        let target = own::length(prompt).or(planned);
         for (k, m) in media.iter().enumerate() {
             if let Some(e) =
                 report[&m.id]["transcript"].as_str().and_then(|s| s.strip_prefix("niet beschikbaar: "))
@@ -1511,10 +1534,19 @@ impl Ctx {
             let visual = self.analysis::<VisualAnalysis>(&m.id, "visual").await?;
             let duration = m.probe.info.duration;
             let seconds = highlights::interest(duration, audio.as_ref(), visual.as_ref(), &words);
+            let heard = if target.is_some() { self.heard(m).await? } else { vec![] };
+            let over = |s: &[f64], l: &own::Line| {
+                let part = s
+                    .get(l.start as usize..)
+                    .filter(|p| !p.is_empty())
+                    .or(s.last_chunk::<1>().map(|x| &x[..]));
+                let part =
+                    part.map_or(&[][..], |p| &p[..((l.end - l.start).ceil() as usize).clamp(1, p.len())]);
+                part.iter().sum::<f64>() / part.len().max(1) as f64
+            };
             for l in own::lines(&words, 0.0, duration) {
-                let part = &seconds[(l.start as usize).min(seconds.len() - 1)..];
-                let part = &part[..((l.end - l.start).ceil() as usize).clamp(1, part.len())];
-                loud.push(part.iter().sum::<f64>() / part.len() as f64);
+                loud.push(over(&seconds, &l));
+                liked.push(over(&heard, &l));
                 from.push(k);
                 lines.push(l);
             }
@@ -1523,8 +1555,6 @@ impl Ctx {
             return Err(bad("er wordt niets gezegd in deze opname; Cutline AI werkt op wat hij hoort"));
         }
         let whole: f64 = media.iter().map(|m| m.probe.info.duration).sum();
-        let planned = profile.as_ref().map(|p| p.target_seconds).filter(|t| *t > 0.0);
-        let target = own::length(prompt).or(planned);
         let mut keep = vec![true; lines.len()];
         let wish = {
             self.h.message("Wachten tot Cutline AI vrij is");
@@ -1538,12 +1568,14 @@ impl Ctx {
             let wish = editor.understand(prompt, &self.h.ctl).await?;
             if let Some(t) = target.filter(|t| *t < whole * 0.95) {
                 let h = self.h.timed("De beste momenten zoeken".into());
-                let style = profile.as_ref().map_or("", |p| p.instructions.as_str());
-                let about = [wish.about.trim(), style].into_iter().filter(|s| !s.is_empty());
-                let about = about.collect::<Vec<_>>().join(". ");
-                let liked = editor.rate(&lines, &about, &h.ctl).await?;
-                let score: Vec<f64> =
-                    own::even(&liked).iter().zip(own::even(&loud)).map(|(a, b)| a + b).collect();
+                // What viewers like is mostly heard. Words alone say little about that, so they only
+                // count when a subject is asked for.
+                let mut score: Vec<f64> =
+                    own::even(&liked).iter().zip(own::even(&loud)).map(|(a, b)| a + 0.35 * b).collect();
+                if !wish.about.trim().is_empty() {
+                    let fits = editor.rate(&lines, &wish.about, &h.ctl).await?;
+                    score.iter_mut().zip(own::even(&fits)).for_each(|(s, f)| *s += f);
+                }
                 // Slips that go later make it a little shorter.
                 keep = own::choose(&lines, &score, t * 1.04);
             }

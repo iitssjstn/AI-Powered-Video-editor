@@ -11,6 +11,8 @@ pub struct Config {
     /// Program that runs Cutline's own editor (llama-server), and what that editor learned.
     pub llama: Option<PathBuf>,
     pub editor: Option<PathBuf>,
+    /// What it learned about the moments viewers like.
+    pub taste: Option<PathBuf>,
     /// The model it builds on, when it is already somewhere. Otherwise it is downloaded.
     pub editor_base: Option<PathBuf>,
     /// Folder whose files may be used in place instead of being uploaded.
@@ -41,6 +43,7 @@ impl Default for Config {
             worker: vec![],
             llama: None,
             editor: None,
+            taste: None,
             editor_base: None,
             import_dir: None,
             local_files: false,
@@ -84,6 +87,7 @@ impl Config {
             c.worker = v.split_whitespace().map(String::from).collect();
         }
         c.llama = var("LLAMA").map(Into::into);
+        c.taste = var("TASTE").map(Into::into);
         c.editor = var("EDITOR").map(Into::into);
         c.editor_base = var("EDITOR_BASE").map(Into::into);
         c.import_dir = var("IMPORT_DIR").map(Into::into);

@@ -28,6 +28,11 @@ MODELS = {
         "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
         "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb",
     ),
+    # Audio Spectrogram Transformer, which recognises what can be heard.
+    "listen.onnx": (
+        "https://huggingface.co/Xenova/ast-finetuned-audioset-10-10-0.4593/resolve/main/onnx/model_quantized.onnx",
+        "807d244b58a30eaa89f0a721fb841619c696857aabe4eac93769bd0b61497f61",
+    ),
 }
 
 
@@ -327,6 +332,96 @@ def cluster(np, f, wanted):
     return kmeans(k) if score > 0.18 else np.zeros(n, int)
 
 
+def listener(path):
+    """The sound model, giving what it makes of a sound instead of a name for it."""
+    import onnxruntime
+
+    def field(number, data):
+        size = bytes([len(data)]) if len(data) < 128 else bytes([len(data) & 127 | 128, len(data) >> 7])
+        return bytes([number << 3 | 2]) + size + data
+
+    # Adds the last layer before the names as an output. Two ONNX files after each other are one.
+    layer = b"/audio_spectrogram_transformer/layernorm/Add_1_output_0"
+    model = Path(path).read_bytes() + field(7, field(12, field(1, layer)))
+    net = onnxruntime.InferenceSession(model, providers=["CPUExecutionProvider"])
+    return lambda x: net.run([layer.decode()], {"input_values": x})[0][:, 0]
+
+
+def spectrum(np, x):
+    """Ten seconds of sound as the model expects it: 128 mel bands, a hundred times a second."""
+    mel = lambda f: 1127 * np.log(1 + f / 700)  # noqa: E731
+    f = mel(np.arange(256) * RATE / 512)
+    edges = np.linspace(mel(20.0), mel(8000.0), 130)
+    low, mid, high = edges[:-2, None], edges[1:-1, None], edges[2:, None]
+    bank = np.maximum(0, np.minimum((f - low) / (mid - low), (high - f) / (high - mid)))
+    frames = np.lib.stride_tricks.sliding_window_view(x, 400)[::160][:1024].astype(np.float64)
+    frames = frames - frames.mean(1, keepdims=True)
+    frames = np.concatenate([frames[:, :1] * 0.03, frames[:, 1:] - 0.97 * frames[:, :-1]], 1) * np.hanning(400)
+    power = np.abs(np.fft.rfft(frames, 512))[:, :256] ** 2
+    out = np.log(np.maximum(power @ bank.T, 1.1920929e-07)).astype(np.float32)
+    return (np.pad(out, ((0, 1024 - len(out)), (0, 0))) + 4.2677393) / (4.5689974 * 2)
+
+
+def judge(np, p, x):
+    """Cutline's own model: how much viewers would like to see each second again."""
+    norm = lambda n, x: (x - x.mean(-1, keepdims=True)) / np.sqrt(x.var(-1, keepdims=True) + 1e-5) * p[n + ".g"] + p[n + ".o"]  # noqa: E731
+    line = lambda n, x: x @ p[n + ".w"] + p[n + ".b"]  # noqa: E731
+    h = norm("in", line("a", x) + p["v.b"])
+    t, d = h.shape
+    for i in range(int(p["blocks"])):
+        b = f"b{i}."
+        y = line(b + "c1", norm(b + "n1", h))
+        y = y[:, :d] / (1 + np.exp(-y[:, d:]))
+        gap, kernel = 2**i, p[b + "c"][:, 0]
+        wide = np.pad(y, ((4 * gap, 4 * gap), (0, 0)))
+        y = sum(wide[k * gap : k * gap + t] * kernel[k] for k in range(9))
+        h = h + line(b + "c2", y / (1 + np.exp(-y)))
+        q, k, v = (z.reshape(t, 4, -1).transpose(1, 0, 2) for z in np.split(line(b + "q", norm(b + "n2", h)), 3, -1))
+        s = q @ k.transpose(0, 2, 1) / math.sqrt(d / 4)
+        s = np.exp(s - s.max(-1, keepdims=True))
+        h = h + line(b + "o", ((s / s.sum(-1, keepdims=True)) @ v).transpose(1, 0, 2).reshape(t, d))
+        y = line(b + "f1", norm(b + "n3", h))
+        y = 0.5 * y * (1 + np.tanh(math.sqrt(2 / math.pi) * (y + 0.044715 * y**3)))
+        h = h + line(b + "f2", y)
+    return line("h", norm("out", h))[:, 0]
+
+
+def taste(a):
+    """A score per second for what viewers like, from sound alone."""
+    import numpy as np
+
+    sound = read_sound(np, a.input)
+    seconds = max(1, math.ceil(len(sound) / RATE))
+    hear = listener(model_file(a.models, "listen.onnx"))
+    with np.load(a.weights) as f:
+        p = {k: f[k] for k in f.files}
+    step = 5
+    at = np.arange(0, seconds + step, step)
+    heard = []
+    for n, j in enumerate(at):
+        x = np.zeros(int(10.24 * RATE), np.float32)
+        start = (j - 5) * RATE
+        part = sound[max(start, 0) : max(start + len(x), 0)]
+        x[max(-start, 0) : max(-start, 0) + len(part)] = part
+        heard.append(hear(spectrum(np, x)[None])[0])
+        progress((n + 1) / len(at))
+    heard = (np.stack(heard) - p["mean"]) / p["spread"]
+    each = np.stack([np.interp(np.arange(seconds), at, heard[:, k]) for k in range(heard.shape[1])], 1)
+    # It knows videos of a few minutes, so a long recording goes in overlapping stretches that
+    # are brought to the same level where they overlap.
+    size, half = 300, 150
+    score, seen = np.zeros(seconds), np.zeros(seconds)
+    for start in range(0, max(1, seconds - half), half):
+        end = min(start + size, seconds)
+        new = judge(np, p, each[start:end])
+        known = seen[start:end] > 0
+        if known.any():
+            new = new + (score[start:end][known] / seen[start:end][known] - new[known]).mean()
+        score[start:end] += new
+        seen[start:end] += 1
+    return {"seconds": [round(float(v), 4) for v in score / np.maximum(seen, 1)]}
+
+
 def status(_):
     has = lambda name: importlib.util.find_spec(name) is not None  # noqa: E731
     return {"transcribe": has("faster_whisper"), "detect": has("mediapipe"), "diarize": has("numpy")}
@@ -350,9 +445,10 @@ def selftest(_):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["status", "selftest", "transcribe", "detect", "diarize"])
+    p.add_argument("command", choices=["status", "selftest", "transcribe", "detect", "diarize", "taste"])
     p.add_argument("--input")
     p.add_argument("--output")
+    p.add_argument("--weights")
     p.add_argument("--models", default="models")
     p.add_argument("--model", default="small")
     p.add_argument("--language", default="")
@@ -366,7 +462,7 @@ def main():
     p.add_argument("--speakers", type=int, default=0)
     a = p.parse_args()
     try:
-        result = {"status": status, "selftest": selftest, "transcribe": transcribe, "detect": detect, "diarize": diarize}[a.command](a)
+        result = {"status": status, "selftest": selftest, "transcribe": transcribe, "detect": detect, "diarize": diarize, "taste": taste}[a.command](a)
     except ImportError as e:
         sys.exit(f"Python-onderdeel '{e.name}' is niet geïnstalleerd")
     except Exception as e:  # the server shows the last line to the user

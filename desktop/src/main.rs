@@ -64,6 +64,7 @@ fn config(app: &AppHandle) -> anyhow::Result<Config> {
         (bundled(&resources, "llama", "llama-server"), resource(&resources, "editor/cutline-editor.gguf"))
     {
         (c.llama, c.editor) = (Some(llama), Some(editor));
+        c.taste = resource(&resources, "editor/cutline-taste.npz");
     }
     Ok(c)
 }
