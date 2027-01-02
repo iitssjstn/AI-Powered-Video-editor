@@ -1,4 +1,4 @@
-import { Brain, Check, CircleAlert, CornerDownLeft, LoaderCircle, Square, Undo2, X, Zap } from "lucide-react";
+import { Check, CircleAlert, CornerDownLeft, LoaderCircle, Square, Undo2, X, Zap } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, get, post } from "../lib/api";
 import { clock, money } from "../lib/format";
@@ -9,11 +9,11 @@ import { Rating, StyleLink } from "./StyleTab";
 const TOOLS: Record<string, string> = {
   list_media: "Media bekeken", analyze_media: "Media geanalyseerd", get_analysis: "Analyse gelezen", get_transcript: "Transcript gelezen", search_transcript: "In spraak gezocht",
   find_highlights: "Hoogtepunten gezocht", view_source_frames: "Beelden bekeken", view_timeline_frames: "Resultaat bekeken", get_timeline: "Tijdlijn bekeken", check_result: "Resultaat gecontroleerd",
-  edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", add_effects: "Effecten toegevoegd", auto_effects: "Effecten geplaatst", build_montage: "Montage samengesteld", clean_recording: "Opgeschoond door je eigen AI", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
+  edit_timeline: "Tijdlijn aangepast", edit_video: "Video gemonteerd", add_effects: "Effecten toegevoegd", auto_effects: "Effecten geplaatst", build_montage: "Montage samengesteld", own_video: "Gemonteerd door Cutline AI", clean_recording: "Opgeschoond door Cutline AI", remove_silences: "Stiltes verwijderd", remove_repeats: "Herhalingen verwijderd", add_captions: "Ondertiteling toegevoegd",
   reframe: "Beeldformaat aangepast", enhance_audio: "Geluid verbeterd", duck_music: "Muziek afgestemd op spraak", auto_zoom: "Ingezoomd", create_short: "Losse video gemaakt",
   make_shorts: "Shorts gemaakt", auto_highlights: "Hoogtepunten gemonteerd", start_export: "Export gestart", propose_plan: "Plan gemaakt", remember: "Onthouden",
 };
-const MODES = { assistant: ["Voorstellen", "De AI doet suggesties; jij kiest wat wordt toegepast."], assisted: ["Eerst een plan", "De AI voert uit nadat jij het plan hebt goedgekeurd."], autopilot: ["Autopilot", "De AI voert de hele montage zelfstandig uit."] } as const;
+const MODES = { assistant: ["Voorstellen", "De AI doet suggesties; jij kiest wat wordt toegepast."], assisted: ["Eerst een plan", "De AI voert uit nadat jij het plan hebt goedgekeurd."], autopilot: ["Autopilot", "De AI voert de hele montage zelfstandig uit."], local: ["Cutline AI (Local)", "De eigen AI van Cutline. Gratis en op je eigen pc, zonder AI-model van iemand anders."] } as const;
 type Mode = keyof typeof MODES;
 
 const QUICK: [string, string, object][] = [
@@ -168,7 +168,8 @@ export function AiPanel() {
   const active = mine.find((t) => ["queued", "running"].includes(t.status));
   const lastTool = mine.find((t) => t.kind === "tool" && ["completed", "failed"].includes(t.status));
   const [seen, setSeen] = useState<string>();
-  const ready = !!settings?.models.editing;
+  const local = mode === "local";
+  const ready = local || !!settings?.models.editing;
   useEffect(() => {
     const list = end.current?.parentElement;
     if (list) list.scrollTop = list.scrollHeight;
@@ -178,7 +179,7 @@ export function AiPanel() {
     const prompt = text.trim();
     if (!prompt || active) return;
     void attempt(async () => {
-      await post("/ai/tasks", { project_id: project!.id, prompt, mode, profile_id: profile || undefined });
+      await post("/ai/tasks", { project_id: project!.id, prompt, profile_id: profile || undefined, ...(local ? { local } : { mode }) });
       setText("");
     });
   };
@@ -241,17 +242,6 @@ export function AiPanel() {
         )}
         <div ref={end} />
       </div>
-      <button
-        className="flex items-center gap-2.5 border-t border-line px-3 py-2 text-left hover:bg-raised disabled:opacity-50"
-        disabled={!!active}
-        onClick={() => void attempt(() => api.tool(project!.id, "clean_recording", {}))}
-      >
-        <Brain size={17} className="shrink-0 text-accent" />
-        <span>
-          <span className="block font-medium">Opschonen met je eigen AI</span>
-          <span className="block text-xs text-dim">Haalt versprekingen, herhalingen en stiltes weg. Gratis, op je eigen pc.</span>
-        </span>
-      </button>
       <details className="border-t border-line">
         <summary className="flex h-9 cursor-pointer list-none items-center gap-1.5 px-3 font-medium">
           <Zap size={14} className="text-accent" /> Snelle acties <span className="text-xs font-normal text-dim">zonder taalmodel</span>
@@ -267,14 +257,14 @@ export function AiPanel() {
       <div className="space-y-2 border-t border-line p-3">
         {!ready && (
           <button className="w-full rounded-md bg-raised px-3 py-2 text-left text-xs" onClick={() => void openDialog("settings")}>
-            Kies eerst een AI-model onder <u>Instellingen</u>. De snelle acties werken ook zonder.
+            Kies eerst een AI-model onder <u>Instellingen</u>, of kies hieronder Cutline AI (Local). De snelle acties werken ook zonder.
           </button>
         )}
         <StyleLink />
         <textarea
           className="field resize-none"
           rows={3}
-          placeholder="Wat moet er gebeuren?"
+          placeholder={local ? "Bijvoorbeeld: maak hier een video van 25 minuten van, met de grappigste momenten" : "Wat moet er gebeuren?"}
           aria-label="Opdracht voor de AI"
           value={text}
           disabled={!ready}

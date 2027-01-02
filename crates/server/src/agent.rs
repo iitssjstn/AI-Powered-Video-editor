@@ -66,6 +66,9 @@ pub struct AiRequest {
     pub mode: Mode,
     /// Montage profile: length, format, pace and style.
     pub profile_id: Option<String>,
+    /// Let Cutline's own AI do it, on this computer, instead of the chosen provider.
+    #[serde(default)]
+    pub local: bool,
 }
 fn autopilot() -> Mode {
     Mode::Autopilot
@@ -225,8 +228,36 @@ pub async fn run(h: &Handle) -> anyhow::Result<Done> {
     result
 }
 
+/// The assignment goes to Cutline's own AI. Nothing leaves this computer.
+async fn local(h: &Handle, r: &AiRequest) -> anyhow::Result<Done> {
+    let user = &h.task.user_id;
+    let mut ctx = Ctx::new(h.clone(), r.project_id.clone(), None);
+    ctx.style = style::load(&h.app, user).await?;
+    let first = projects::load(&h.app, user, &r.project_id).await?.revision;
+    let profile = match &r.profile_id {
+        Some(id) => Some(settings::profile(&h.app, user, id).await?.profile),
+        None => None,
+    };
+    let (text, details) = ctx.own_video(&r.prompt, profile).await?;
+    let done = json!({"name": "own_video", "ok": true, "text": details});
+    say(&h.app, user, &r.project_id, &h.task.id, "tool", done).await?;
+    say(&h.app, user, &r.project_id, &h.task.id, "assistant", json!({"text": text})).await?;
+    let last = projects::load(&h.app, user, &r.project_id).await?.revision;
+    Ok(Done::Completed(json!({
+        "text": text,
+        "first_revision": first,
+        "last_revision": last,
+        "projects": [],
+        "exports": [],
+        "style": ctx.style.rules,
+    })))
+}
+
 async fn work(h: &Handle, r: &AiRequest) -> anyhow::Result<Done> {
     let user = &h.task.user_id;
+    if r.local {
+        return local(h, r).await;
+    }
     let model = settings::model(&h.app, user, Purpose::Editing, false).await?.ok_or_else(|| {
         anyhow::anyhow!("er is nog geen AI-model gekozen; doe dat onder Instellingen, AI-modellen")
     })?;

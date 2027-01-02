@@ -8,7 +8,7 @@ use crate::error::{bad, Result};
 use crate::media::{self, Media, Stage};
 use crate::own;
 use crate::projects::{self, Actor, EditRequest};
-use crate::settings::{self, Purpose};
+use crate::settings::{self, Profile, Purpose};
 use crate::style::{self, Style};
 use crate::tasks::{self, Done, Handle, Task};
 use crate::App;
@@ -455,6 +455,8 @@ fn schema<T: JsonSchema>() -> Value {
 
 /// Our own editor. Another AI does not get to use it: it is there instead of one.
 const OWN: &str = "clean_recording";
+/// One at a time: two would not fit on most graphics cards.
+static OWN_BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const SPECS: [Spec; 28] = [
     Spec { name: "list_media", description: "Media in this project with duration, size, available analyses and problems.", schema: schema::<NoInput>, edits: false },
@@ -1480,10 +1482,141 @@ impl Ctx {
         self.apply(&label, vec![Command::DeleteRanges { ranges, ripple: true, track_ids: None }]).await
     }
 
+    /// Makes a whole video with our own model: the best moments up to the wanted length, without
+    /// slips and noise, in the shape of the profile. Returns what it did and how it went.
+    pub async fn own_video(&self, prompt: &str, profile: Option<Profile>) -> Result<(String, String)> {
+        let cfg = &self.app().cfg;
+        if !own::installed(cfg) {
+            return Err(bad("Cutline AI zit niet in deze installatie"));
+        }
+        let media: Vec<Media> =
+            self.media().await?.into_iter().filter(|m| m.probe.info.kind == MediaKind::Video).collect();
+        if media.is_empty() {
+            return Err(bad("voeg eerst een video toe"));
+        }
+        let ids = media.iter().map(|m| m.id.clone()).collect();
+        let report = self.ensure(ids, vec![Stage::Transcript, Stage::Visual]).await?;
+        // Everything in the order of the recordings: which one, and when.
+        let mut from: Vec<usize> = vec![];
+        let mut lines: Vec<own::Line> = vec![];
+        let mut loud: Vec<f64> = vec![];
+        for (k, m) in media.iter().enumerate() {
+            if let Some(e) =
+                report[&m.id]["transcript"].as_str().and_then(|s| s.strip_prefix("niet beschikbaar: "))
+            {
+                return Err(bad(format!("de spraak kon niet worden uitgeschreven: {e}")));
+            }
+            let words = media::words(self.app(), &m.id).await?;
+            let audio = self.analysis::<AudioAnalysis>(&m.id, "audio").await?;
+            let visual = self.analysis::<VisualAnalysis>(&m.id, "visual").await?;
+            let duration = m.probe.info.duration;
+            let seconds = highlights::interest(duration, audio.as_ref(), visual.as_ref(), &words);
+            for l in own::lines(&words, 0.0, duration) {
+                let part = &seconds[(l.start as usize).min(seconds.len() - 1)..];
+                let part = &part[..((l.end - l.start).ceil() as usize).clamp(1, part.len())];
+                loud.push(part.iter().sum::<f64>() / part.len() as f64);
+                from.push(k);
+                lines.push(l);
+            }
+        }
+        if !lines.iter().any(|l| l.text.is_some()) {
+            return Err(bad("er wordt niets gezegd in deze opname; Cutline AI werkt op wat hij hoort"));
+        }
+        let whole: f64 = media.iter().map(|m| m.probe.info.duration).sum();
+        let planned = profile.as_ref().map(|p| p.target_seconds).filter(|t| *t > 0.0);
+        let target = own::length(prompt).or(planned);
+        let mut keep = vec![true; lines.len()];
+        let wish = {
+            self.h.message("Wachten tot Cutline AI vrij is");
+            let _turn = OWN_BUSY.lock().await;
+            if !own::downloaded(cfg) {
+                let h = self.h.timed("Cutline AI downloaden (eenmalig, 3 GB)".into());
+                own::download(cfg, &h.ctl).await?;
+            }
+            self.h.message("Cutline AI start");
+            let editor = own::Editor::start(cfg, &self.h.ctl).await?;
+            let wish = editor.understand(prompt, &self.h.ctl).await?;
+            if let Some(t) = target.filter(|t| *t < whole * 0.95) {
+                let h = self.h.timed("De beste momenten zoeken".into());
+                let style = profile.as_ref().map_or("", |p| p.instructions.as_str());
+                let about = [wish.about.trim(), style].into_iter().filter(|s| !s.is_empty());
+                let about = about.collect::<Vec<_>>().join(". ");
+                let liked = editor.rate(&lines, &about, &h.ctl).await?;
+                let score: Vec<f64> =
+                    own::even(&liked).iter().zip(own::even(&loud)).map(|(a, b)| a + b).collect();
+                // Slips that go later make it a little shorter.
+                keep = own::choose(&lines, &score, t * 1.04);
+            }
+            let chosen: Vec<usize> = (0..lines.len()).filter(|i| keep[*i]).collect();
+            let list: Vec<own::Line> = chosen.iter().map(|i| lines[*i].clone()).collect();
+            let h = self.h.timed("Versprekingen en rommel weghalen".into());
+            let gone = editor.judge(&list, &h.ctl).await?;
+            for (i, g) in chosen.iter().zip(gone) {
+                keep[*i] = !g;
+            }
+            wish
+        };
+        let mut segments: Vec<Segment> = vec![];
+        let mut shown: Vec<String> = vec![];
+        for i in (0..lines.len()).filter(|i| keep[*i]) {
+            let l = &lines[i];
+            if i > 0 && keep[i - 1] && from[i - 1] == from[i] {
+                if let Some(s) = segments.last_mut() {
+                    s.end = l.end;
+                    continue;
+                }
+            }
+            segments.push(Segment { media_id: media[from[i]].id.clone(), start: l.start, end: l.end });
+            let text: String = l.text.as_deref().unwrap_or("(stilte)").chars().take(80).collect();
+            shown.push(format!("{}  “{text}”", clock(l.start)));
+        }
+        if segments.is_empty() {
+            return Err(bad("Cutline AI vond niets om te houden; er is niets veranderd"));
+        }
+        let count = segments.len();
+        let canvas = self.timeline().await?.settings;
+        let shape = match (wish.vertical, &profile) {
+            (Some(true), _) => Some((1080, 1920)),
+            (Some(false), _) | (None, None) => None,
+            (None, Some(p)) => Some((p.width, p.height)),
+        };
+        let shape = shape.filter(|s| *s != (canvas.width, canvas.height));
+        let fast = profile.as_ref().is_some_and(|p| p.pace == "fast");
+        let made = self
+            .edit_video(VideoIn {
+                segments: Some(segments),
+                remove_silences: wish.remove_silences.unwrap_or(fast),
+                zoom: wish.zoom.unwrap_or(false),
+                auto_effects: (wish.effects == Some(true)).then(|| "dynamic".into()),
+                captions: wish.captions.or_else(|| profile.as_ref().map(|p| p.captions.clone())),
+                width: shape.map(|s| s.0),
+                height: shape.map(|s| s.1),
+                ..Default::default()
+            })
+            .await?;
+        let length = self.timeline().await?.duration();
+        let pieces = if count == 1 { "1 stuk".into() } else { format!("{count} stukken") };
+        let mut text =
+            format!("De video is klaar: {} uit {} opname, in {pieces}.", clock(length), clock(whole));
+        match target {
+            Some(t) if t >= whole * 0.95 => {
+                text += &format!(" Je vroeg om {}, maar zoveel materiaal is er niet. Ik heb alleen de rommel weggehaald.", clock(t));
+            }
+            Some(t) if (length - t).abs() > t * 0.15 => {
+                text += &format!(" Je vroeg om {}; dit is wat ik goed vond passen.", clock(t));
+            }
+            Some(_) => {}
+            None => text += " Ik heb alleen de rommel weggehaald. Zeg erbij hoelang de video moet worden, dan kies ik de beste momenten.",
+        }
+        if !wish.about.trim().is_empty() && target.is_some_and(|t| t < whole * 0.95) {
+            text += &format!(" Waar ik op lette: {}.", wish.about.trim().trim_end_matches('.'));
+        }
+        shown.truncate(60);
+        Ok((text, format!("{}\n\nGekozen (tijd in de opname):\n{}", made.text, shown.join("\n"))))
+    }
+
     /// Lets our own model clean up what is on the timeline, or everything when it is empty.
     async fn clean_recording(&self) -> Out {
-        // One at a time: two would not fit on most graphics cards.
-        static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let cfg = &self.app().cfg;
         if !own::installed(cfg) {
             return Err(bad("je eigen AI zit niet in deze installatie"));
@@ -1521,7 +1654,7 @@ impl Ctx {
         }
         let gone = {
             self.h.message("Wachten tot je eigen AI vrij is");
-            let _turn = BUSY.lock().await;
+            let _turn = OWN_BUSY.lock().await;
             if !own::downloaded(cfg) {
                 let h = self.h.timed("Je eigen AI downloaden (eenmalig, 3 GB)".into());
                 own::download(cfg, &h.ctl).await?;

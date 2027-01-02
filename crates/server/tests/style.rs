@@ -645,7 +645,18 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps(d).encode(); self.send_response(200); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self): self.reply({})
     def do_POST(self):
-        q = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][1]["content"]
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        rules, q = body["messages"][0]["content"], body["messages"][1]["content"]
+        trained = body["lora"][0]["scale"] == 1
+        if "response_format" in body:
+            assert not trained
+            a = {"about": "the funny parts", "captions": "bold" if "ondertitel" in q else None, "vertical": None, "effects": None, "zoom": None, "remove_silences": None}
+            return self.reply({"choices": [{"message": {"content": json.dumps(a)}}]})
+        if "highlight video" in rules:
+            assert not trained and "the funny parts" in rules
+            a = " ".join(l.split()[0] + ":" + ("9" if any(f"zin{i}." in l for i in (5, 6, 7, 8)) else "1") for l in q.splitlines())
+            return self.reply({"choices": [{"message": {"content": a}}]})
+        assert trained
         gone = [l.split()[0] for l in q.splitlines() if "zin1." in l or "zin2." in l or "zin7." in l]
         self.reply({"choices": [{"message": {"content": ", ".join(gone) or "none"}}]})
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
@@ -696,6 +707,42 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
     let again = run().await;
     assert!(again["result"]["text"].as_str().unwrap().contains("niets om weg te halen"), "{again}");
     assert_eq!(s.get("/providers").await, json!([]));
+
+    // Asked in the chat, with a length: the best part, without the slip in it.
+    let p = s.project("Opdracht", &media).await;
+    let ask = |prompt: &'static str, profile: Value| {
+        let (s, p) = (&s, &p);
+        async move {
+            let task = json!({"project_id": p, "prompt": prompt, "local": true, "profile_id": profile});
+            s.wait(&s.ok("POST", "/ai/tasks", task).await).await
+        }
+    };
+    let t = ask(
+        "Maak hier een video van 14 seconden van met de grappige stukken, met ondertiteling",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let length = s.clips(&p, "video").await.iter().map(|c| num(&c["duration"])).sum::<f64>();
+    assert!((7.0..18.0).contains(&length), "{length}");
+    for c in s.clips(&p, "video").await {
+        let from = num(&c["content"]["source_in"]);
+        let (good, slip) = (sentences()[5].0 - 1.5..sentences()[8].1 + 1.5, sentences()[7]);
+        assert!(good.contains(&from) && good.contains(&(from + num(&c["duration"]))), "{c}");
+        assert!(from + num(&c["duration"]) <= slip.0 + 0.1 || from >= slip.1 - 0.1, "the slip is gone: {c}");
+    }
+    assert!(!s.clips(&p, "subtitle").await.is_empty());
+    let chat = s.get(&format!("/projects/{p}/messages")).await;
+    let last = chat.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["kind"], "assistant");
+    assert!(last["content"]["text"].as_str().unwrap().contains("De video is klaar"), "{last}");
+    // The profile gives the shape and a length; without any length only the noise goes.
+    let t = ask("Maak er iets moois van", json!("tiktok")).await;
+    assert_eq!(t["status"], "completed", "{t}");
+    let settings = s.get(&format!("/projects/{p}")).await["timeline"]["settings"].clone();
+    assert_eq!((&settings["width"], &settings["height"]), (&json!(1080), &json!(1920)));
+    let t = ask("Maak er iets moois van", Value::Null).await;
+    assert!(t["result"]["text"].as_str().unwrap().contains("hoelang de video moet worden"), "{t}");
 
     // An installation without it says so, and another AI never gets to see it.
     let plain = Server::new("without-own").await;

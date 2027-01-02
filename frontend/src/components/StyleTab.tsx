@@ -272,8 +272,8 @@ export function Rating({ task, undone }: { task: Task; undone: boolean }) {
       show(await post<Style>(`/tasks/${task.id}/rating`, good ? { good } : { good, reasons, note }));
       if (again) {
         const wrong = [...reasons.map((r) => REASONS[r].toLowerCase()), note.trim()].filter(Boolean).join(", ");
-        const { prompt, mode, profile_id } = task.params;
-        await post("/ai/tasks", { project_id: task.project_id, mode, profile_id, prompt: `${prompt}\n\nMaak de video opnieuw. Dit was niet goed aan de vorige versie: ${wrong}.` });
+        const { prompt, mode, profile_id, local } = task.params;
+        await post("/ai/tasks", { project_id: task.project_id, mode, profile_id, local, prompt: `${prompt}\n\nMaak de video opnieuw. Dit was niet goed aan de vorige versie: ${wrong}.` });
       } else toast(good ? "Mooi. Cutline onthoudt hoe je het hebt gelaten." : "Onthouden. De volgende video houdt hier rekening mee.");
       setOpen(false);
       setNote("");

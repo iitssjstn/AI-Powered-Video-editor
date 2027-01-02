@@ -104,6 +104,155 @@ fn read(answer: &str, n: usize) -> Vec<bool> {
     gone
 }
 
+/// What someone wants from a video, apart from its length.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Wish {
+    pub about: String,
+    pub captions: Option<String>,
+    pub vertical: Option<bool>,
+    pub effects: Option<bool>,
+    pub zoom: Option<bool>,
+    pub remove_silences: Option<bool>,
+}
+
+/// Scores from an answer such as "1:3 2:9".
+fn ratings(answer: &str, n: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; n];
+    for pair in answer.split([' ', ',', '\n']) {
+        let Some((a, b)) = pair.trim().split_once(':') else { continue };
+        if let (Ok(a @ 1..), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<f64>()) {
+            if a <= n {
+                out[a - 1] = Some(b.clamp(0.0, 9.0));
+            }
+        }
+    }
+    out
+}
+
+/// The same scale for different kinds of scores: average 0, spread 1.
+pub fn even(score: &[f64]) -> Vec<f64> {
+    let n = score.len().max(1) as f64;
+    let mean = score.iter().sum::<f64>() / n;
+    let spread = (score.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n).sqrt();
+    score.iter().map(|s| if spread > 1e-9 { (s - mean) / spread } else { 0.0 }).collect()
+}
+
+/// The length someone asks for, in seconds: "een video van 25 minuten", "anderhalf uur", "90 sec".
+pub fn length(instruction: &str) -> Option<f64> {
+    let text = instruction.to_lowercase().replace(',', ".");
+    // "10-15 minuten": the middle.
+    let words: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || "()?!:;\"'".contains(c))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.trim_end_matches('.').to_string())
+        .collect();
+    let unit = |w: &str| match w {
+        "s" | "sec" | "seconde" | "seconden" | "second" | "seconds" => Some(1.0),
+        "m" | "min" | "minuut" | "minuten" | "minute" | "minutes" | "minuutjes" => Some(60.0),
+        "u" | "uur" | "uren" | "hour" | "hours" => Some(3600.0),
+        _ => None,
+    };
+    let number = |w: &str| -> Option<f64> {
+        let named = [
+            ("half", 0.5),
+            ("halve", 0.5),
+            ("een", 1.0),
+            ("één", 1.0),
+            ("one", 1.0),
+            ("anderhalf", 1.5),
+            ("anderhalve", 1.5),
+            ("twee", 2.0),
+            ("two", 2.0),
+            ("drie", 3.0),
+            ("vier", 4.0),
+            ("vijf", 5.0),
+            ("zes", 6.0),
+            ("acht", 8.0),
+            ("tien", 10.0),
+            ("vijftien", 15.0),
+            ("twintig", 20.0),
+            ("vijfentwintig", 25.0),
+            ("dertig", 30.0),
+        ];
+        if let Some((a, b)) = w.split_once('-') {
+            return Some((a.parse::<f64>().ok()? + b.parse::<f64>().ok()?) / 2.0);
+        }
+        w.parse().ok().or_else(|| named.iter().find(|n| n.0 == w).map(|n| n.1))
+    };
+    let mut total = 0.0;
+    for (i, w) in words.iter().enumerate() {
+        // "25min" is one word.
+        let digits = w.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(w.len());
+        if digits > 0 && digits < w.len() {
+            if let (Ok(n), Some(u)) = (w[..digits].parse::<f64>(), unit(&w[digits..])) {
+                total += n * u;
+                continue;
+            }
+        }
+        if let (Some(u), Some(n)) = (unit(w), i.checked_sub(1).and_then(|k| number(&words[k]))) {
+            total += n * u;
+        }
+    }
+    (total >= 3.0).then_some(total.min(36_000.0))
+}
+
+/// The best lines that together last about `target` seconds. Lines next to each other stay
+/// together: every new part costs something, so the result is a video and not confetti.
+pub fn choose(lines: &[Line], score: &[f64], target: f64) -> Vec<bool> {
+    let long = |i: usize| (lines[i].end - lines[i].start).max(0.0);
+    let n = lines.len();
+    let pick = |limit: f64| {
+        const CUT: f64 = 9.0;
+        // Best total when this line is out or in, and how it got there.
+        let (mut best, mut way) = ([0.0, f64::MIN / 4.0], vec![[0usize; 2]; n]);
+        for i in 0..n {
+            let gain = [0.0, long(i) * (score[i] - limit)];
+            let mut next = [0.0; 2];
+            for now in 0..2 {
+                let from = |was: usize| best[was] - if was == now { 0.0 } else { CUT / 2.0 };
+                let was = if i == 0 || from(now) >= from(1 - now) { now } else { 1 - now };
+                let start = if i == 0 { 0.0 } else { from(was) };
+                (way[i][now], next[now]) = (was, start + gain[now]);
+            }
+            best = next;
+        }
+        let mut out = vec![false; n];
+        let mut at = usize::from(best[1] > best[0]);
+        for i in (0..n).rev() {
+            out[i] = at == 1;
+            at = way[i][at];
+        }
+        out
+    };
+    let total = |keep: &[bool]| (0..n).filter(|i| keep[*i]).map(long).sum::<f64>();
+    let spread = score.iter().fold(1.0f64, |a, b| a.max(b.abs())) * 4.0 + 10.0;
+    let (mut low, mut high) = (-spread, spread);
+    // The shortest edit that is still long enough.
+    let mut keep = pick(low);
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0;
+        let next = pick(middle);
+        if total(&next) >= target {
+            (low, keep) = (middle, next);
+        } else {
+            high = middle;
+        }
+    }
+    // Then whatever is least worth it goes from the edges, so no new cuts appear.
+    let mut left = total(&keep);
+    while left > target {
+        let edge = |i: &usize| keep[*i] && (*i == 0 || !keep[i - 1] || *i + 1 == n || !keep[i + 1]);
+        let Some(worst) = (0..n).filter(edge).min_by(|a, b| score[*a].total_cmp(&score[*b])) else { break };
+        if left - long(worst) < target - long(worst) / 2.0 {
+            break;
+        }
+        left -= long(worst);
+        keep[worst] = false;
+    }
+    keep
+}
+
 /// Pieces of a long recording, and the part of each whose verdict counts.
 fn windows(n: usize) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     let mut out = vec![];
@@ -238,13 +387,18 @@ impl Editor {
         }
     }
 
-    async fn ask(&self, lines: &[Line], ctl: &Ctl) -> Result<Vec<bool>> {
-        let body = json!({
-            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": show(lines)}],
+    /// One question. `trained` chooses between what it learned for Cutline and its general sense.
+    async fn say(&self, system: &str, text: &str, trained: bool, extra: Value, ctl: &Ctl) -> Result<String> {
+        let mut body = json!({
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
             "temperature": 0,
             "max_tokens": 300,
             "chat_template_kwargs": {"enable_thinking": false},
+            "lora": [{"id": 0, "scale": if trained { 1.0 } else { 0.0 }}],
         });
+        if let (Some(b), Value::Object(e)) = (body.as_object_mut(), extra) {
+            b.extend(e);
+        }
         let call = async {
             let r = self.http.post(format!("{}/v1/chat/completions", self.url)).json(&body).send().await?;
             r.error_for_status()?.json::<Value>().await
@@ -258,8 +412,55 @@ impl Editor {
             r = call => r.context("je eigen AI gaf geen antwoord")?,
             _ = stop => { ctl.check()?; unreachable!() }
         };
-        let text = r["choices"][0]["message"]["content"].as_str().ok_or_else(|| anyhow!("leeg antwoord"))?;
-        Ok(read(text, lines.len()))
+        let text = r["choices"][0]["message"]["content"].as_str();
+        text.map(String::from).ok_or_else(|| anyhow!("je eigen AI gaf een leeg antwoord"))
+    }
+
+    async fn ask(&self, lines: &[Line], ctl: &Ctl) -> Result<Vec<bool>> {
+        Ok(read(&self.say(SYSTEM, &show(lines), true, json!({}), ctl).await?, lines.len()))
+    }
+
+    /// What an instruction asks for, apart from the length.
+    pub async fn understand(&self, instruction: &str, ctl: &Ctl) -> Result<Wish> {
+        let flag = json!({"type": ["boolean", "null"]});
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "about": {"type": "string", "maxLength": 200},
+                "captions": {"enum": ["none", "clean", "bold", "karaoke", null]},
+                "vertical": flag, "effects": flag, "zoom": flag, "remove_silences": flag,
+            },
+            "required": ["about", "captions", "vertical", "effects", "zoom", "remove_silences"],
+            "additionalProperties": false,
+        });
+        let system = "Someone tells a video editor what to make, often in Dutch. Fill in what they ask for. about: in English, which moments or subjects they want to see or avoid; empty when they do not say. The rest: null unless they mention it, false when they do not want it.";
+        let format = json!({"response_format": {"type": "json_schema", "json_schema": {"schema": schema}}});
+        let text = self.say(system, instruction, false, format, ctl).await?;
+        // A wish that is not understood is no reason to stop: the length is known already.
+        Ok(serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    /// How much every line belongs in a highlight video, 0-9.
+    pub async fn rate(&self, lines: &[Line], about: &str, ctl: &Ctl) -> Result<Vec<f64>> {
+        let wanted = match about.trim() {
+            "" => String::new(),
+            a => format!(" This is what the maker asks for, and it counts most: {a}."),
+        };
+        let system = format!("You pick the best moments for a highlight video. You get the transcript of a recording as numbered lines with start time and length. Give every line a score from 0 (boring, can go) to 9 (best moment, must be in). Use the whole range.{wanted} Answer with one 'number:score' pair per line, separated by spaces, and nothing else.");
+        let parts: Vec<&[Line]> = lines.chunks(60).collect();
+        let mut out = vec![];
+        for (i, part) in parts.iter().enumerate() {
+            ctl.check()?;
+            let room = json!({"max_tokens": part.len() * 8 + 20});
+            let answer = self.say(&system, &show(part), false, room, ctl).await?;
+            let scores = ratings(&answer, part.len());
+            // The next part is another conversation, so only differences within one mean something.
+            let known: Vec<f64> = scores.iter().flatten().copied().collect();
+            let mean = known.iter().sum::<f64>() / known.len().max(1) as f64;
+            out.extend(scores.into_iter().map(|s| s.unwrap_or(mean)));
+            (ctl.progress)((i + 1) as f64 / parts.len() as f64);
+        }
+        Ok(out)
     }
 
     /// Judges all lines; `true` means it has to go.
@@ -322,6 +523,47 @@ mod tests {
         for nothing in ["none", "", "5-2", "0-2", "4-99", "the whole thing"] {
             assert!(gone(nothing).is_empty(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn the_wanted_length_is_understood() {
+        for (text, seconds) in [
+            ("Ik wil dat je hier een video van 25 minuten maakt", Some(1500.0)),
+            ("maak er 25min van, met ondertiteling", Some(1500.0)),
+            ("een video van 10-15 minuten", Some(750.0)),
+            ("1 uur en 10 minuten graag.", Some(4200.0)),
+            ("anderhalve minuut", Some(90.0)),
+            ("half uur", Some(1800.0)),
+            ("een short van 45 sec", Some(45.0)),
+            ("2,5 minuut", Some(150.0)),
+            ("maak er iets leuks van in 2027", None),
+            ("haal de 3 beste momenten eruit", None),
+        ] {
+            assert_eq!(length(text), seconds, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_best_parts_fill_the_wanted_length() {
+        let l: Vec<Line> = (0..600)
+            .map(|i| Line { start: i as f64 * 5.0, end: i as f64 * 5.0 + 5.0, text: Some("x".into()) })
+            .collect();
+        // Three good stretches in fifty minutes, and noise everywhere.
+        let good = |i: usize| (100..140).contains(&i) || (300..330).contains(&i) || (500..520).contains(&i);
+        let score: Vec<f64> = (0..600)
+            .map(|i| if good(i) { 2.0 } else { 0.0 } + ((i * 7919) % 13) as f64 / 13.0 - 0.5)
+            .collect();
+        let keep = choose(&l, &score, 450.0);
+        let (inside, total) =
+            ((0..600).filter(|i| keep[*i] && good(*i)).count(), keep.iter().filter(|k| **k).count());
+        assert!((85..=95).contains(&total) && inside >= total - 4, "{inside} of {total}");
+        let cuts = keep.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(cuts <= 8, "{cuts}");
+        for target in [60.0, 1500.0, 2900.0] {
+            let t = choose(&l, &score, target).iter().filter(|k| **k).count() as f64 * 5.0;
+            assert!((t - target).abs() <= target * 0.25, "{t} instead of {target}");
+        }
+        assert_eq!(ratings("1:3 2:9, 4:12 9:1 x", 4), [Some(3.0), Some(9.0), None, Some(9.0)]);
     }
 
     #[test]
