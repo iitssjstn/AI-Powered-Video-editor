@@ -6,8 +6,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Set to keep downloaded models between runs.
 MODELS = os.environ.get("CUTLINE_TEST_MODELS")
@@ -66,6 +68,28 @@ class Worker(unittest.TestCase):
         camera = result["words"][said.index("camera")]
         self.assertGreater(camera["start"], turns[3]["start"])
         self.assertLess(camera["end"], turns[3]["end"])
+
+    def test_a_graphics_card_that_does_not_work_is_no_problem(self):
+        spec = importlib.util.spec_from_file_location("cutline_worker", WORKER)
+        w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(w)
+        tried = []
+
+        def run(a, device):
+            tried.append(device)
+            if device == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+            return device
+
+        w.transcribe_on = run
+        auto = types.SimpleNamespace(device="auto")
+        # A card without NVIDIA's libraries is not even tried.
+        with mock.patch("ctranslate2.get_cuda_device_count", return_value=1), mock.patch("ctypes.CDLL", side_effect=OSError):
+            self.assertEqual((w.transcribe(auto), tried), ("cpu", ["cpu"]))
+        # One that fails halfway is given up.
+        tried.clear()
+        w.graphics_card = lambda: True
+        self.assertEqual((w.transcribe(auto), tried), ("cpu", ["cuda", "cpu"]))
 
     def test_speakers_are_told_apart(self):
         sound, words = self.talk()
