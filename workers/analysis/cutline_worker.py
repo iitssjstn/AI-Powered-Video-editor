@@ -85,15 +85,42 @@ def without(*names):
         sys.modules.setdefault(name, types.ModuleType(name))
 
 
+def graphics_card():
+    """Whether speech recognition can use an NVIDIA card. Seeing the card is not enough: NVIDIA's
+    own libraries have to be there too, and most computers do not have those."""
+    import ctypes
+
+    import ctranslate2
+
+    names = ["cublas64_12.dll", "cudnn64_9.dll"] if os.name == "nt" else ["libcublas.so.12", "libcudnn.so.9"]
+    try:
+        for name in names:
+            ctypes.CDLL(name)
+        return ctranslate2.get_cuda_device_count() > 0
+    except (OSError, RuntimeError):
+        return False
+
+
 def transcribe(a):
+    if a.device != "auto":
+        return transcribe_on(a, a.device)
+    if graphics_card():
+        try:
+            return transcribe_on(a, "cuda")
+        except RuntimeError as e:  # out of memory, or a driver that is too old
+            print(f"graphics card: {e}", file=sys.stderr)
+    return transcribe_on(a, "cpu")
+
+
+def transcribe_on(a, device):
     without("av")  # only for reading files, which FFmpeg does
     import numpy as np
     from faster_whisper import BatchedInferencePipeline, WhisperModel
 
     model = WhisperModel(
         a.model,
-        device=a.device,
-        compute_type="default" if a.device == "cuda" else "int8",
+        device=device,
+        compute_type="default" if device == "cuda" else "int8",
         download_root=str(Path(a.models) / "whisper"),
         cpu_threads=a.threads,
     )
